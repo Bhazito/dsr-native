@@ -928,9 +928,24 @@ public:
         capture_request_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(
                                   std::chrono::steady_clock::now().time_since_epoch()).count() + int64_t(delay_s) * 1000;
     }
+    // auto_profile: in a heavy scene (the GPU over 40 ms a frame) ask for a capture, which logs the GPU time of every
+    // pass and what each draws: where the time goes.
+    int heavy_profiles_ = 0;
+    std::chrono::steady_clock::time_point next_heavy_profile_{};
+    void MaybeAutoProfile(std::chrono::steady_clock::time_point now) {
+        if (!dsr::GetRuntime().config.auto_profile || heavy_profiles_ >= 4 || capture_request_ms_.load() ||
+            now < next_heavy_profile_ || last_list_draws_ < 300 || dsr::GpuFrameMsNow() < 40.0f)
+            return;
+        heavy_profiles_++;
+        next_heavy_profile_ = now + std::chrono::seconds(40);
+        LOGI(kTag, "auto profile %d: the GPU needs %.0f ms a frame (%llu draws): capturing a frame", heavy_profiles_,
+             dsr::GpuFrameMsNow(), (unsigned long long)last_list_draws_);
+        RequestCapture(0);
+    }
     void MaybeArmCapture() {
         if (capture_active_) return;
         const auto now = std::chrono::steady_clock::now();
+        MaybeAutoProfile(now);
         const int64_t req = capture_request_ms_.load();
         if (req && std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() >= req) {
             capture_request_ms_ = 0;
@@ -2478,6 +2493,20 @@ private:
         }).detach();
     }
     double bc_convert_ms_ = 0;     // conversion time, for the stats line
+    // Per-frame budget for CPU texture conversions (settings bc_budget_ms): once this list converted for longer, other
+    // textures that need converting stay un-uploaded (GetImage asks again on their next use) instead of the game
+    // freezing while a whole zone's textures convert; they show up a few frames later.
+    double bc_list_ms_ = 0;
+    uint64_t bc_budget_list_ = 0, bc_deferred_ = 0;
+    bool BcBudgetSpent(const Image& img) {
+        const int budget = dsr::GetRuntime().config.bc_budget_ms;
+        if (budget <= 0 || img.bc == BcKind::None || img.bc_to == BcTo::Decoded) return false;
+        if (bc_budget_list_ != list_counter_ || bc_list_ms_ <= double(budget)) return false;
+        if (bc_deferred_++ < 5 || bc_deferred_ % 500 == 0)
+            LOGI(kTag, "texture conversion budget (%d ms a frame) used up: a %dx%d texture waits for a later frame (%llu so far)",
+                 budget, img.width, img.height, (unsigned long long)bc_deferred_);
+        return true;
+    }
     uint64_t bc_cache_hits_ = 0, bc_converted_levels_ = 0;
 
     void RunBcJobs() {
@@ -2537,6 +2566,11 @@ private:
         }
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         bc_convert_ms_ += ms;
+        if (bc_budget_list_ != list_counter_) {
+            bc_budget_list_ = list_counter_;
+            bc_list_ms_ = 0;
+        }
+        bc_list_ms_ += ms;
         static int logged = 0;
         if (ms > 30 && logged++ < 20)
             LOGI(kTag, "texture conversion: %zu levels in %zu tasks, %.1f ms (%d workers + render thread)",
@@ -2546,6 +2580,7 @@ private:
 
     // Fills a sampled texture from game memory: deswizzle each level/layer into the stream, then copy.
     void Upload(Image& img, const TexRef& t) {
+        if (BcBudgetSpent(img)) return;  // not marked uploaded: tried again at its next use
         img.uploaded = true;
         img.cpu_source = true;
         img.sample_hash = SampleHash(t);
@@ -4371,10 +4406,11 @@ private:
             if (pcfg.no_dof)
                 drop = dof_hit = h == 0x7a6ad6744d3bc95bull || h == 0x22a6f6c6c234efe8ull ||
                                  h == 0xcdeb232ada05c0afull || h == 0xf503d9c09783ac14ull;
-            // The pass that blends the blurred copy over the sharp scene (18 instructions: the blurred 320x180 image
-            // and the 640x360 scene): with the blur gone it must pass the sharp scene through, or the water and the
-            // whole picture after a hit (where the blend weight rises) come out as the low-resolution copy.
-            const bool dof_composite = pcfg.no_dof && !pcfg.no_dof_legacy && h == 0x19ddf6396f2540b7ull;
+            // The depth-of-field composite: 37 instructions, reads the 640x360 scene, two 320x180 layers and a 160x90 one
+            // (seen in the logs right after the blur passes above). It blends the blurred layers over the scene by
+            // distance (the water, the sky) and by the hit effect (the blend weight rises after a hit). With the blur
+            // gone it passes the sharp scene through.
+            const bool dof_composite = pcfg.no_dof && !pcfg.no_dof_legacy && h == 0x86fb0e1c8721e226ull;
             if (dof_composite) drop = dof_hit = true;
             if (pcfg.no_bloom && !drop)
                 drop = h == 0xc3d56b6401ccb572ull || h == 0x512397bbc420f850ull || h == 0x9b44066e84ff04c6ull ||

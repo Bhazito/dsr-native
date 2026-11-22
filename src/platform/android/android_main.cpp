@@ -542,6 +542,9 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             } else if (!strcmp(key, "min_fps")) cfg->min_fps = std::clamp(v, 15, 30);
             else if (!strcmp(key, "async_pipelines")) cfg->async_pipelines = v != 0;
             else if (!strcmp(key, "auto_capture")) cfg->auto_capture = v != 0;
+            else if (!strcmp(key, "auto_profile")) cfg->auto_profile = v != 0;
+            else if (!strcmp(key, "present_queue")) cfg->present_queue = std::clamp(v, 0, 2);
+            else if (!strcmp(key, "bc_budget_ms")) cfg->bc_budget_ms = std::clamp(v, 0, 1000);
             else if (!strcmp(key, "profile")) cfg->profile = v != 0;
             else if (!strcmp(key, "pin_render_thread")) cfg->pin_render_thread = v != 0;
             else if (!strcmp(key, "record_thread")) cfg->record_thread = v != 0;

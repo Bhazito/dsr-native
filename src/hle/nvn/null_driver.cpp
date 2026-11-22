@@ -6,11 +6,14 @@
 // Functions not listed here still get a logging stub (see nvn.cpp); stubs of names containing
 // "Initialize" or ending in "SetShaders" report success.
 
+#include <dirent.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <map>
+#include <string>
 #include <mutex>
 #include <unordered_map>
 #include <thread>
@@ -473,6 +476,48 @@ uint64_t WindowTexturePresentSeq(const void* window, int index) {
     return it == g_present_seqs.end() ? 0 : it->second;
 }
 
+// GPU clock and temperatures, when the system lets an app read them (often it does not: then nothing is logged).
+// With the GPU at 100% and the frame time not following the resolution, a throttled clock is the first thing to rule out.
+void LogClocksAndTemps() {
+    auto read = [](const std::string& path, std::string* v) {
+        FILE* f = fopen(path.c_str(), "r");
+        if (!f) return false;
+        char b[96] = {};
+        const bool ok = fgets(b, sizeof(b), f) != nullptr;
+        fclose(f);
+        if (!ok) return false;
+        size_t n = strlen(b);
+        while (n && (b[n - 1] == '\n' || b[n - 1] == '\r')) b[--n] = 0;
+        *v = b;
+        return true;
+    };
+    std::string out;
+    if (DIR* d = opendir("/sys/class/devfreq")) {
+        while (dirent* e = readdir(d)) {
+            const std::string n = e->d_name;
+            if (n.find("mali") == std::string::npos && n.find("gpu") == std::string::npos) continue;
+            std::string cur, mx;
+            if (!read("/sys/class/devfreq/" + n + "/cur_freq", &cur)) continue;
+            read("/sys/class/devfreq/" + n + "/max_freq", &mx);
+            out += " gpu(" + n + ") " + cur + (mx.empty() ? "" : " of " + mx) + " Hz;";
+        }
+        closedir(d);
+    }
+    for (int i = 0; i < 40; i++) {
+        std::string type, temp;
+        const std::string base = "/sys/class/thermal/thermal_zone" + std::to_string(i);
+        if (!read(base + "/type", &type) || !read(base + "/temp", &temp)) continue;
+        if (type.find("gpu") == std::string::npos && type.find("cpu") == std::string::npos &&
+            type.find("soc") == std::string::npos && type.find("skin") == std::string::npos &&
+            type.find("battery") == std::string::npos && type.find("ap") != 0)
+            continue;
+        long t = atol(temp.c_str());
+        if (t > 1000) t /= 1000;  // millidegrees
+        out += " " + type + " " + std::to_string(t) + "C;";
+    }
+    if (!out.empty()) LOGI(kTag, "clocks/temps:%s", out.c_str());
+}
+
 void QueuePresentTexture(void* queue, void* window, int index) {
     using clock = std::chrono::steady_clock;
     static thread_local clock::time_point next = clock::now();
@@ -520,6 +565,10 @@ void QueuePresentTexture(void* queue, void* window, int index) {
     TexRef tex = WindowTexture(window, index);
     // Present on the render thread, after the frame's commands. At most two frames queued ahead.
     static uint64_t presents[2] = {0, 0};
+    // Frames the game runs ahead of the GPU: with 2, a slow GPU holds the game a frame or two ahead of the picture
+    // (hits land before the effect is seen). At 20 fps and below one is enough: the CPU is not what limits the rate.
+    const int ahead = dsr::GetRuntime().config.present_queue ? dsr::GetRuntime().config.present_queue : (fps <= 20 ? 1 : 2);
+    if (ahead == 1) GpuWait(presents[1]);
     GpuWait(presents[0]);
     presents[0] = presents[1];
     presents[1] = GpuEnqueue([tex] { GetBackend().Present(tex); });
@@ -532,6 +581,7 @@ void QueuePresentTexture(void* queue, void* window, int index) {
              tex.tex.height, tex.tex.format);
     if (clock::now() - report > std::chrono::seconds(10)) {
         report = clock::now();
+        LogClocksAndTemps();
         double wait_present = 0, wait_sync = 0;
         TakeGameWaits(&wait_present, &wait_sync);
         if (ft_n)

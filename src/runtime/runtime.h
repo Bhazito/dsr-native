@@ -27,6 +27,15 @@ struct RuntimeConfig {
     int min_fps = 20;             // lowest rate fps = auto may use (15..30); also the longest game time step
     bool async_pipelines = true;  // compile new GPU pipelines off the render thread (no hitch; the draw waits a frame)
     bool auto_capture = false;    // diagnostics: save a few frame captures automatically during play
+    // diagnostics: when the GPU needs over 40 ms per frame, record a GPU capture (the log gets the GPU ms of every
+    // pass and what each draws), at most 4 a session, 40 s apart
+    bool auto_profile = true;
+    // Frames the game may run ahead of the GPU at a present: 1 or 2; 0 = automatic (1 up to 20 fps, else 2). Fewer
+    // frames ahead = what is on screen is closer to what the game is doing (hits seen late at low frame rates).
+    int present_queue = 0;
+    // Texture conversion (BC to ETC2 on the CPU, GPUs without BC) per frame, in ms: once a frame used this much,
+    // the next textures wait for a later frame instead of freezing the game while a whole zone converts. 0 = off.
+    int bc_budget_ms = 12;
     bool profile = true;          // diagnostics: sampling CPU profile of the busy threads, logged every 10 s
     float gamma = 1.0f;           // extra display gamma applied through the game's brightness ramp (> 1 lifts shadows)
     std::string present_mode = "fifo";  // swapchain present mode: fifo (vsync, default), mailbox, fifo_relaxed, immediate (FIFO if unsupported)
@@ -128,6 +137,7 @@ int FrameRateNow();  // the rate the frame limiter paces to now (the cap, or the
 // Smoothed GPU time of one submission in ms (0 = not known yet), from the Vulkan backend's GPU timestamps: what the
 // dynamic frame rate (fps = auto) weighs against the frame period.
 void ReportGpuFrameTime(double ms);
+float GpuFrameMsNow();  // the smoothed value (0 = not known yet)
 // Whether the GPU samples BC textures itself (natively or through BCeNabler): 1 yes, 0 no (converted on the CPU),
 // -1 not known yet (no Vulkan device). The menu turns texture_mip_skip on with performance mode only without BC.
 void SetGpuHasBc(bool has);

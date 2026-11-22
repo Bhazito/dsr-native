@@ -1,0 +1,227 @@
+diff --git a/src/hle/nvn/null_driver.cpp b/src/hle/nvn/null_driver.cpp
+index e810c78..6250a14 100644
+--- a/src/hle/nvn/null_driver.cpp
++++ b/src/hle/nvn/null_driver.cpp
+@@ -6,11 +6,14 @@
+ // Functions not listed here still get a logging stub (see nvn.cpp); stubs of names containing
+ // "Initialize" or ending in "SetShaders" report success.
+ 
++#include <dirent.h>
+ #include <algorithm>
+ #include <atomic>
+ #include <chrono>
++#include <cstdio>
+ #include <cstring>
+ #include <map>
++#include <string>
+ #include <mutex>
+ #include <unordered_map>
+ #include <thread>
+@@ -473,6 +476,48 @@ uint64_t WindowTexturePresentSeq(const void* window, int index) {
+     return it == g_present_seqs.end() ? 0 : it->second;
+ }
+ 
++// GPU clock and temperatures, when the system lets an app read them (often it does not: then nothing is logged).
++// With the GPU at 100% and the frame time not following the resolution, a throttled clock is the first thing to rule out.
++void LogClocksAndTemps() {
++    auto read = [](const std::string& path, std::string* v) {
++        FILE* f = fopen(path.c_str(), "r");
++        if (!f) return false;
++        char b[96] = {};
++        const bool ok = fgets(b, sizeof(b), f) != nullptr;
++        fclose(f);
++        if (!ok) return false;
++        size_t n = strlen(b);
++        while (n && (b[n - 1] == '\n' || b[n - 1] == '\r')) b[--n] = 0;
++        *v = b;
++        return true;
++    };
++    std::string out;
++    if (DIR* d = opendir("/sys/class/devfreq")) {
++        while (dirent* e = readdir(d)) {
++            const std::string n = e->d_name;
++            if (n.find("mali") == std::string::npos && n.find("gpu") == std::string::npos) continue;
++            std::string cur, mx;
++            if (!read("/sys/class/devfreq/" + n + "/cur_freq", &cur)) continue;
++            read("/sys/class/devfreq/" + n + "/max_freq", &mx);
++            out += " gpu(" + n + ") " + cur + (mx.empty() ? "" : " of " + mx) + " Hz;";
++        }
++        closedir(d);
++    }
++    for (int i = 0; i < 40; i++) {
++        std::string type, temp;
++        const std::string base = "/sys/class/thermal/thermal_zone" + std::to_string(i);
++        if (!read(base + "/type", &type) || !read(base + "/temp", &temp)) continue;
++        if (type.find("gpu") == std::string::npos && type.find("cpu") == std::string::npos &&
++            type.find("soc") == std::string::npos && type.find("skin") == std::string::npos &&
++            type.find("battery") == std::string::npos && type.find("ap") != 0)
++            continue;
++        long t = atol(temp.c_str());
++        if (t > 1000) t /= 1000;  // millidegrees
++        out += " " + type + " " + std::to_string(t) + "C;";
++    }
++    if (!out.empty()) LOGI(kTag, "clocks/temps:%s", out.c_str());
++}
++
+ void QueuePresentTexture(void* queue, void* window, int index) {
+     using clock = std::chrono::steady_clock;
+     static thread_local clock::time_point next = clock::now();
+@@ -520,6 +565,10 @@ void QueuePresentTexture(void* queue, void* window, int index) {
+     TexRef tex = WindowTexture(window, index);
+     // Present on the render thread, after the frame's commands. At most two frames queued ahead.
+     static uint64_t presents[2] = {0, 0};
++    // Frames the game runs ahead of the GPU: with 2, a slow GPU holds the game a frame or two ahead of the picture
++    // (hits land before the effect is seen). At 20 fps and below one is enough: the CPU is not what limits the rate.
++    const int ahead = dsr::GetRuntime().config.present_queue ? dsr::GetRuntime().config.present_queue : (fps <= 20 ? 1 : 2);
++    if (ahead == 1) GpuWait(presents[1]);
+     GpuWait(presents[0]);
+     presents[0] = presents[1];
+     presents[1] = GpuEnqueue([tex] { GetBackend().Present(tex); });
+@@ -532,6 +581,7 @@ void QueuePresentTexture(void* queue, void* window, int index) {
+              tex.tex.height, tex.tex.format);
+     if (clock::now() - report > std::chrono::seconds(10)) {
+         report = clock::now();
++        LogClocksAndTemps();
+         double wait_present = 0, wait_sync = 0;
+         TakeGameWaits(&wait_present, &wait_sync);
+         if (ft_n)
+diff --git a/src/hle/nvn/vk_backend.cpp b/src/hle/nvn/vk_backend.cpp
+index 548d393..83f2ce1 100644
+--- a/src/hle/nvn/vk_backend.cpp
++++ b/src/hle/nvn/vk_backend.cpp
+@@ -928,9 +928,24 @@ public:
+         capture_request_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now().time_since_epoch()).count() + int64_t(delay_s) * 1000;
+     }
++    // auto_profile: in a heavy scene (the GPU over 40 ms a frame) ask for a capture, which logs the GPU time of every
++    // pass and what each draws: where the time goes.
++    int heavy_profiles_ = 0;
++    std::chrono::steady_clock::time_point next_heavy_profile_{};
++    void MaybeAutoProfile(std::chrono::steady_clock::time_point now) {
++        if (!dsr::GetRuntime().config.auto_profile || heavy_profiles_ >= 4 || capture_request_ms_.load() ||
++            now < next_heavy_profile_ || last_list_draws_ < 300 || dsr::GpuFrameMsNow() < 40.0f)
++            return;
++        heavy_profiles_++;
++        next_heavy_profile_ = now + std::chrono::seconds(40);
++        LOGI(kTag, "auto profile %d: the GPU needs %.0f ms a frame (%llu draws): capturing a frame", heavy_profiles_,
++             dsr::GpuFrameMsNow(), (unsigned long long)last_list_draws_);
++        RequestCapture(0);
++    }
+     void MaybeArmCapture() {
+         if (capture_active_) return;
+         const auto now = std::chrono::steady_clock::now();
++        MaybeAutoProfile(now);
+         const int64_t req = capture_request_ms_.load();
+         if (req && std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() >= req) {
+             capture_request_ms_ = 0;
+@@ -2478,6 +2493,20 @@ private:
+         }).detach();
+     }
+     double bc_convert_ms_ = 0;     // conversion time, for the stats line
++    // Per-frame budget for CPU texture conversions (settings bc_budget_ms): once this list converted for longer, other
++    // textures that need converting stay un-uploaded (GetImage asks again on their next use) instead of the game
++    // freezing while a whole zone's textures convert; they show up a few frames later.
++    double bc_list_ms_ = 0;
++    uint64_t bc_budget_list_ = 0, bc_deferred_ = 0;
++    bool BcBudgetSpent(const Image& img) {
++        const int budget = dsr::GetRuntime().config.bc_budget_ms;
++        if (budget <= 0 || img.bc == BcKind::None || img.bc_to == BcTo::Decoded) return false;
++        if (bc_budget_list_ != list_counter_ || bc_list_ms_ <= double(budget)) return false;
++        if (bc_deferred_++ < 5 || bc_deferred_ % 500 == 0)
++            LOGI(kTag, "texture conversion budget (%d ms a frame) used up: a %dx%d texture waits for a later frame (%llu so far)",
++                 budget, img.width, img.height, (unsigned long long)bc_deferred_);
++        return true;
++    }
+     uint64_t bc_cache_hits_ = 0, bc_converted_levels_ = 0;
+ 
+     void RunBcJobs() {
+@@ -2537,6 +2566,11 @@ private:
+         }
+         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+         bc_convert_ms_ += ms;
++        if (bc_budget_list_ != list_counter_) {
++            bc_budget_list_ = list_counter_;
++            bc_list_ms_ = 0;
++        }
++        bc_list_ms_ += ms;
+         static int logged = 0;
+         if (ms > 30 && logged++ < 20)
+             LOGI(kTag, "texture conversion: %zu levels in %zu tasks, %.1f ms (%d workers + render thread)",
+@@ -2546,6 +2580,7 @@ private:
+ 
+     // Fills a sampled texture from game memory: deswizzle each level/layer into the stream, then copy.
+     void Upload(Image& img, const TexRef& t) {
++        if (BcBudgetSpent(img)) return;  // not marked uploaded: tried again at its next use
+         img.uploaded = true;
+         img.cpu_source = true;
+         img.sample_hash = SampleHash(t);
+@@ -4371,10 +4406,11 @@ private:
+             if (pcfg.no_dof)
+                 drop = dof_hit = h == 0x7a6ad6744d3bc95bull || h == 0x22a6f6c6c234efe8ull ||
+                                  h == 0xcdeb232ada05c0afull || h == 0xf503d9c09783ac14ull;
+-            // The pass that blends the blurred copy over the sharp scene (18 instructions: the blurred 320x180 image
+-            // and the 640x360 scene): with the blur gone it must pass the sharp scene through, or the water and the
+-            // whole picture after a hit (where the blend weight rises) come out as the low-resolution copy.
+-            const bool dof_composite = pcfg.no_dof && !pcfg.no_dof_legacy && h == 0x19ddf6396f2540b7ull;
++            // The depth-of-field composite: 37 instructions, reads the 640x360 scene, two 320x180 layers and a 160x90 one
++            // (seen in the logs right after the blur passes above). It blends the blurred layers over the scene by
++            // distance (the water, the sky) and by the hit effect (the blend weight rises after a hit). With the blur
++            // gone it passes the sharp scene through.
++            const bool dof_composite = pcfg.no_dof && !pcfg.no_dof_legacy && h == 0x86fb0e1c8721e226ull;
+             if (dof_composite) drop = dof_hit = true;
+             if (pcfg.no_bloom && !drop)
+                 drop = h == 0xc3d56b6401ccb572ull || h == 0x512397bbc420f850ull || h == 0x9b44066e84ff04c6ull ||
+diff --git a/src/platform/android/android_main.cpp b/src/platform/android/android_main.cpp
+index 2ca0308..fbebeba 100644
+--- a/src/platform/android/android_main.cpp
++++ b/src/platform/android/android_main.cpp
+@@ -542,6 +542,9 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
+             } else if (!strcmp(key, "min_fps")) cfg->min_fps = std::clamp(v, 15, 30);
+             else if (!strcmp(key, "async_pipelines")) cfg->async_pipelines = v != 0;
+             else if (!strcmp(key, "auto_capture")) cfg->auto_capture = v != 0;
++            else if (!strcmp(key, "auto_profile")) cfg->auto_profile = v != 0;
++            else if (!strcmp(key, "present_queue")) cfg->present_queue = std::clamp(v, 0, 2);
++            else if (!strcmp(key, "bc_budget_ms")) cfg->bc_budget_ms = std::clamp(v, 0, 1000);
+             else if (!strcmp(key, "profile")) cfg->profile = v != 0;
+             else if (!strcmp(key, "pin_render_thread")) cfg->pin_render_thread = v != 0;
+             else if (!strcmp(key, "record_thread")) cfg->record_thread = v != 0;
+diff --git a/src/runtime/hooks.cpp b/src/runtime/hooks.cpp
+index b98442e..515b3b0 100644
+--- a/src/runtime/hooks.cpp
++++ b/src/runtime/hooks.cpp
+@@ -376,6 +376,7 @@ void ReportGpuFrameTime(double ms) {
+     const float prev = g_gpu_frame_ms.load(std::memory_order_relaxed);
+     g_gpu_frame_ms.store(prev > 0.0f ? prev + 0.1f * (float(ms) - prev) : float(ms), std::memory_order_relaxed);
+ }
++float GpuFrameMsNow() { return g_gpu_frame_ms.load(std::memory_order_relaxed); }
+ void SetMoviePlaying(bool playing) {
+     playing ? ++g_movies : --g_movies;
+     LOGI("hooks", "movie %s: frame rate %d fps", playing ? "started" : "ended", FrameRateNow());
+diff --git a/src/runtime/runtime.h b/src/runtime/runtime.h
+index 01a7385..0c930b9 100644
+--- a/src/runtime/runtime.h
++++ b/src/runtime/runtime.h
+@@ -27,6 +27,15 @@ struct RuntimeConfig {
+     int min_fps = 20;             // lowest rate fps = auto may use (15..30); also the longest game time step
+     bool async_pipelines = true;  // compile new GPU pipelines off the render thread (no hitch; the draw waits a frame)
+     bool auto_capture = false;    // diagnostics: save a few frame captures automatically during play
++    // diagnostics: when the GPU needs over 40 ms per frame, record a GPU capture (the log gets the GPU ms of every
++    // pass and what each draws), at most 4 a session, 40 s apart
++    bool auto_profile = true;
++    // Frames the game may run ahead of the GPU at a present: 1 or 2; 0 = automatic (1 up to 20 fps, else 2). Fewer
++    // frames ahead = what is on screen is closer to what the game is doing (hits seen late at low frame rates).
++    int present_queue = 0;
++    // Texture conversion (BC to ETC2 on the CPU, GPUs without BC) per frame, in ms: once a frame used this much,
++    // the next textures wait for a later frame instead of freezing the game while a whole zone converts. 0 = off.
++    int bc_budget_ms = 12;
+     bool profile = true;          // diagnostics: sampling CPU profile of the busy threads, logged every 10 s
+     float gamma = 1.0f;           // extra display gamma applied through the game's brightness ramp (> 1 lifts shadows)
+     std::string present_mode = "fifo";  // swapchain present mode: fifo (vsync, default), mailbox, fifo_relaxed, immediate (FIFO if unsupported)
+@@ -128,6 +137,7 @@ int FrameRateNow();  // the rate the frame limiter paces to now (the cap, or the
+ // Smoothed GPU time of one submission in ms (0 = not known yet), from the Vulkan backend's GPU timestamps: what the
+ // dynamic frame rate (fps = auto) weighs against the frame period.
+ void ReportGpuFrameTime(double ms);
++float GpuFrameMsNow();  // the smoothed value (0 = not known yet)
+ // Whether the GPU samples BC textures itself (natively or through BCeNabler): 1 yes, 0 no (converted on the CPU),
+ // -1 not known yet (no Vulkan device). The menu turns texture_mip_skip on with performance mode only without BC.
+ void SetGpuHasBc(bool has);
