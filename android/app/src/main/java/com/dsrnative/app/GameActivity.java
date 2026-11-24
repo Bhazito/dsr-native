@@ -101,7 +101,7 @@ public class GameActivity extends NativeActivity {
      * lives in its own process: it starts GameActivity again and kills this process, which also works while the
      * native threads are stuck waiting for a hung GPU.
      */
-    void restartApp() {
+    public void restartApp() {
         try {
             Intent i = new Intent(this, RestartActivity.class);
             i.putExtra(RestartActivity.EXTRA_PID, android.os.Process.myPid());

@@ -242,6 +242,32 @@ int CreateUserFileImpl(const char* name, const char* mime_type) {
 }
 
 
+
+// GameActivity.restartApp() from native code (any thread): the game's process is replaced by a new one.
+bool RestartAppImpl(const char* reason) {
+    android_app* app = g_app_for_files;
+    if (!app || !app->activity) return false;
+    JavaVM* vm = app->activity->vm;
+    JNIEnv* env = nullptr;
+    bool attached_here = false;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK || !env) {
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return false;
+        attached_here = true;
+    }
+    bool ok = false;
+    std::string why;
+    do {
+        jclass cls = env->GetObjectClass(app->activity->clazz);
+        jmethodID m = env->GetMethodID(cls, "restartApp", "()V");
+        if (JniFailed(env, &why, "GameActivity.restartApp") || !m) break;
+        env->CallVoidMethod(app->activity->clazz, m);
+        ok = !JniFailed(env, &why, "restartApp call");
+    } while (false);
+    LOGI(kTag, "restarting the app (%s): %s", reason ? reason : "?", ok ? "requested" : why.c_str());
+    if (attached_here) vm->DetachCurrentThread();
+    return ok;
+}
+
 // Keeps the logs folder to two sessions: before a new session's log is created, every session older than the newest
 // one is deleted (a session = dsr_<date>_<time>.txt and its _logcat.txt), so after this run there are two. Only the
 // files this app created can be deleted; any failure is ignored.
@@ -332,6 +358,7 @@ void PruneOldLogs(android_app* app) {
 
 void SetupLogFile(android_app* app) {
     g_app_for_files = app;
+    dsr::platform::SetRestartApp(&RestartAppImpl);
     PruneOldLogs(app);
     dsr::platform::SetCreateUserFile(&CreateUserFileImpl);
     dsr::platform::SetRequestText(&RequestTextImpl);
@@ -543,6 +570,8 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "async_pipelines")) cfg->async_pipelines = v != 0;
             else if (!strcmp(key, "auto_capture")) cfg->auto_capture = v != 0;
             else if (!strcmp(key, "auto_profile")) cfg->auto_profile = v != 0;
+            else if (!strcmp(key, "gpu_hang_restart")) cfg->gpu_hang_restart = v != 0;
+            else if (!strcmp(key, "hud_adapt")) cfg->hud_adapt = v != 0;
             else if (!strcmp(key, "present_queue")) cfg->present_queue = std::clamp(v, 0, 2);
             else if (!strcmp(key, "bc_budget_ms")) cfg->bc_budget_ms = std::clamp(v, 0, 1000);
             else if (!strcmp(key, "profile")) cfg->profile = v != 0;
@@ -999,6 +1028,7 @@ void JNICALL TouchNativeState(JNIEnv*, jclass, jint buttons, jfloat lx, jfloat l
     CheckCaptureCombo("touch");
     dsr::input::SetTouch(uint64_t(uint32_t(buttons)), lx, ly, rx, g_touch.camera_invert ? -ry : ry);
 }
+void JNICALL TouchNativeHudSafe(JNIEnv*, jclass, jfloat left, jfloat right) { dsr::SetHudSafe(left, right); }
 void JNICALL TouchNativeVisible(JNIEnv*, jclass, jboolean visible) {
     g_touch_visible = visible != JNI_FALSE;
     if (!visible) {
@@ -1040,8 +1070,9 @@ void StartTouchControls(android_app* app) {
     const JNINativeMethod methods[] = {
         {const_cast<char*>("nativeState"), const_cast<char*>("(IFFFF)V"), reinterpret_cast<void*>(&TouchNativeState)},
         {const_cast<char*>("nativeVisible"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&TouchNativeVisible)},
+        {const_cast<char*>("nativeHudSafe"), const_cast<char*>("(FF)V"), reinterpret_cast<void*>(&TouchNativeHudSafe)},
     };
-    if (env->RegisterNatives(cls, methods, 2) != JNI_OK || env->ExceptionCheck()) {
+    if (env->RegisterNatives(cls, methods, 3) != JNI_OK || env->ExceptionCheck()) {
         env->ExceptionClear();
         LOGW(kTag, "touch controls: could not register natives");
         return;

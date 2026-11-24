@@ -904,6 +904,197 @@ final class Strings {
                 "Язык игры изменится при следующем запуске.", "ゲームの言語は次回起動時に切り替わります。",
                 "게임 언어는 다음에 게임을 시작할 때 바뀝니다.", "游戏语言将在下次启动游戏时切换。", "遊戲語言將在下次啟動遊戲時切換。");
 
+        // ---- Advanced tab, HUD adapt, menu mode (English and Spanish; the other languages show the English)
+        put("tab_advanced",
+                "Advanced", null, null, null,
+                "Avanzado");
+        put("adv_n",
+                "Settings for tuning and diagnostics. Most take effect the next time the game starts. If something breaks, put it back to its default.", null, null, null,
+                "Ajustes para afinar y diagnosticar. Casi todos se aplican al reiniciar el juego. Si algo falla, devuélvelo a su valor por defecto.");
+        put("sec_adv_perf",
+                "Performance", null, null, null,
+                "Rendimiento");
+        put("sec_adv_gfx",
+                "Graphics", null, null, null,
+                "Gráficos");
+        put("sec_adv_sys",
+                "System", null, null, null,
+                "Sistema");
+        put("sec_adv_diag",
+                "Diagnostics", null, null, null,
+                "Diagnóstico");
+        put("pq_t",
+                "Frames ahead of the GPU", null, null, null,
+                "Frames de adelanto sobre la GPU");
+        put("pq_n",
+                "How many frames the game may run ahead of the GPU. Fewer = what you see is closer to what the game is doing (hits seen late at low frame rates).", null, null, null,
+                "Cuántos frames puede adelantarse el juego a la GPU. Menos = lo que ves está más cerca de lo que hace el juego (golpes vistos tarde con pocos FPS).");
+        put("pq_auto",
+                "Auto (1 up to 20 fps)", null, null, null,
+                "Auto (1 hasta 20 fps)");
+        put("bcb_t",
+                "Texture conversion budget", null, null, null,
+                "Presupuesto de conversión de texturas");
+        put("bcb_n",
+                "Time per frame the CPU may spend converting textures (GPUs without BC support). Over it, textures wait a few frames instead of freezing the game.", null, null, null,
+                "Tiempo por frame que la CPU puede gastar convirtiendo texturas (GPU sin soporte BC). Si se pasa, las texturas esperan unos frames en vez de congelar el juego.");
+        put("async_t",
+                "Compile shaders in the background", null, null, null,
+                "Compilar shaders en segundo plano");
+        put("async_n",
+                "New GPU pipelines compile in the background (no hitch; a new object may show a frame late).", null, null, null,
+                "Los pipelines nuevos de la GPU se compilan en segundo plano (sin tirones; un objeto nuevo puede aparecer un frame tarde).");
+        put("rec_t",
+                "Recording thread", null, null, null,
+                "Hilo de grabación");
+        put("rec_n",
+                "Records GPU commands on a second CPU thread (faster).", null, null, null,
+                "Graba los comandos de la GPU en un segundo hilo de la CPU (más rápido).");
+        put("aniso_t",
+                "Anisotropic filtering limit", null, null, null,
+                "Límite de filtrado anisotrópico");
+        put("aniso_n",
+                "Caps the game's texture filtering; lower is lighter on the GPU.", null, null, null,
+                "Limita el filtrado de texturas del juego; menos pesa menos en la GPU.");
+        put("aniso_game",
+                "Game's own", null, null, null,
+                "El del juego");
+        put("minfps_t",
+                "Lowest automatic frame rate", null, null, null,
+                "FPS mínimo en modo automático");
+        put("minfps_n",
+                "With frame rate on auto, the lowest cap the game may drop to.", null, null, null,
+                "Con los FPS en automático, el tope más bajo al que puede bajar.");
+        put("gamma_t",
+                "Gamma", null, null, null,
+                "Gamma");
+        put("gamma_n",
+                "Extra display gamma on top of the in-game brightness (1.0 = as the game draws it; 1.2 - 1.6 lifts dark areas).", null, null, null,
+                "Gamma extra de pantalla sobre el brillo del juego (1.0 = como lo dibuja el juego; 1.2 - 1.6 aclara las zonas oscuras).");
+        put("hudbox_t",
+                "HUD in a centred box", null, null, null,
+                "HUD en un recuadro centrado");
+        put("hudbox_n",
+                "On other aspect ratios, keeps the HUD and menus in a centred 16:9 box.", null, null, null,
+                "Con otras proporciones de pantalla, mantiene el HUD y los menús en un recuadro 16:9 centrado.");
+        put("comp_t",
+                "System scaling", null, null, null,
+                "Escalado del sistema");
+        put("comp_n",
+                "The system scales the game's frame to the screen instead of the GPU filling a screen-sized image every frame.", null, null, null,
+                "El sistema escala el frame del juego a la pantalla en lugar de que la GPU rellene una imagen del tamaño de la pantalla cada frame.");
+        put("sdt_t",
+                "Depth test fix in shaders", null, null, null,
+                "Arreglo del test de profundidad");
+        put("sdt_n",
+                "Fixes see-through squares in smoke, fog and glow. Turn off only for testing.", null, null, null,
+                "Arregla cuadrados transparentes en humo, niebla y brillos. Apágalo solo para pruebas.");
+        put("lrz_t",
+                "Depth refresh (LRZ workaround)", null, null, null,
+                "Refresco de profundidad (LRZ)");
+        put("lrz_n",
+                "Refreshes depth buffers written by shaders before reusing them. Experimental.", null, null, null,
+                "Refresca los buffers de profundidad escritos por shaders antes de reutilizarlos. Experimental.");
+        put("rpo_t",
+                "Render pass objects", null, null, null,
+                "Objetos de render pass");
+        put("rpo_n",
+                "Uses render pass objects even if the driver has dynamic rendering (for drivers where it misbehaves).", null, null, null,
+                "Usa objetos de render pass aunque el driver tenga renderizado dinámico (para drivers donde falla).");
+        put("gpuc_t",
+                "Keep GPU compression", null, null, null,
+                "Mantener compresión de la GPU");
+        put("gpuc_n",
+                "Older Adreno GPUs: images keep their bandwidth compression (can cause purple streaks).", null, null, null,
+                "GPU Adreno antiguas: las imágenes conservan su compresión (puede causar rayas moradas).");
+        put("bce_t",
+                "BC texture patch (Adreno 6xx)", null, null, null,
+                "Parche de texturas BC (Adreno 6xx)");
+        put("bce_n",
+                "On Adreno 6xx system drivers, patches in the compressed texture formats the GPU supports but the driver hides.", null, null, null,
+                "En drivers del sistema Adreno 6xx, activa los formatos de textura comprimida que la GPU soporta pero el driver oculta.");
+        put("bcetc_t",
+                "BC to ETC2 conversion", null, null, null,
+                "Conversión de BC a ETC2");
+        put("bcetc_n",
+                "On GPUs without BC, BC1 textures are re-encoded as ETC2 (same size) instead of decoded to RGBA8 (4x larger).", null, null, null,
+                "En GPU sin BC, las texturas BC1 se recodifican a ETC2 (mismo tamaño) en vez de decodificarse a RGBA8 (4 veces más grandes).");
+        put("shcmp_t",
+                "Shadow comparison (test)", null, null, null,
+                "Comparación de sombras (prueba)");
+        put("shcmp_n",
+                "0 = as the game; 1 = swapped; 2 = always shadowed; 3 = always lit. For diagnosing shadows.", null, null, null,
+                "0 = como el juego; 1 = invertida; 2 = siempre en sombra; 3 = siempre iluminado. Para diagnosticar sombras.");
+        put("hang_t",
+                "Restart if the GPU hangs", null, null, null,
+                "Reiniciar si la GPU se cuelga");
+        put("hang_n",
+                "If the driver stops answering (device lost), the app restarts itself instead of staying frozen. Progress since the last save is lost.", null, null, null,
+                "Si el driver deja de responder (dispositivo perdido), la app se reinicia sola en vez de quedarse congelada. Se pierde el progreso desde el último guardado.");
+        put("fast_t",
+                "Fast cores for key threads", null, null, null,
+                "Núcleos rápidos para hilos clave");
+        put("fast_n",
+                "Keeps the game's main, recording and submit threads on the performance cores.", null, null, null,
+                "Mantiene los hilos principal, de grabación y de envío del juego en los núcleos de rendimiento.");
+        put("pin_t",
+                "Pin the render thread", null, null, null,
+                "Fijar el hilo de render");
+        put("pin_n",
+                "Keeps the render thread on the fastest CPU core (was slower on some chips).", null, null, null,
+                "Mantiene el hilo de render en el núcleo más rápido (fue más lento en algunos chips).");
+        put("audio_t",
+                "Smoothed audio", null, null, null,
+                "Audio suavizado");
+        put("audio_n",
+                "Releases audio buffers to the game at a smoothed pace (experimental).", null, null, null,
+                "Entrega los búferes de audio al juego a ritmo suavizado (experimental).");
+        put("hooks_t",
+                "Game patches", null, null, null,
+                "Parches del juego");
+        put("hooks_n",
+                "Off installs none of the engine patches (frame rate, resolution, log hooks): the game runs as on the Switch.", null, null, null,
+                "Apagado no instala ningún parche del motor (FPS, resolución, registros): el juego corre como en la Switch.");
+        put("prof_t",
+                "CPU profile in the log", null, null, null,
+                "Perfil de CPU en el log");
+        put("prof_n",
+                "Logs where the CPU time goes every 10 s (costs about 1%).", null, null, null,
+                "Registra cada 10 s dónde se va el tiempo de CPU (cuesta ~1%).");
+        put("autop_t",
+                "Automatic GPU profile", null, null, null,
+                "Perfil de GPU automático");
+        put("autop_n",
+                "In heavy scenes (GPU over 40 ms a frame) captures a frame and logs the GPU time of every pass (up to 4 a session).", null, null, null,
+                "En escenas pesadas (GPU a más de 40 ms por frame) captura un frame y registra el tiempo de GPU de cada pase (hasta 4 por sesión).");
+        put("autoc_t",
+                "Automatic frame captures", null, null, null,
+                "Capturas de frames automáticas");
+        put("autoc_n",
+                "Saves a few frame captures (dsr_frame_*.bin) during play, for diagnostics.", null, null, null,
+                "Guarda algunas capturas de frames (dsr_frame_*.bin) durante el juego, para diagnóstico.");
+        put("skipsm_t",
+                "Skip small passes (pixels)", null, null, null,
+                "Omitir pases pequeños (píxeles)");
+        put("skipsm_n",
+                "Diagnostics: skips draws into targets up to this many pixels. Can break effects such as the auto exposure.", null, null, null,
+                "Diagnóstico: omite los dibujos en targets de hasta esa cantidad de píxeles. Puede romper efectos como la exposición automática.");
+        put("hole_t",
+                "Square-hole test", null, null, null,
+                "Prueba de huecos cuadrados");
+        put("hole_n",
+                "Diagnostic bits: 1 = effects without depth test, 2 = uncompressed depth, 128 = the CPU waits for the GPU every frame.", null, null, null,
+                "Bits de diagnóstico: 1 = efectos sin test de profundidad, 2 = profundidad sin comprimir, 128 = la CPU espera a la GPU en cada frame.");
+        put("hud_t",
+                "HUD out from under the controls", null, null, null,
+                "HUD fuera de los controles");
+        put("hud_n",
+                "Moves the game's HUD away from the touch controls: the item slots to the right of the stick, the souls counter to the top. Menus are left alone.", null, null, null,
+                "Aparta el HUD del juego de los controles táctiles: los huecos de objetos a la derecha del stick y el contador de almas arriba. Los menús no se tocan.");
+        put("menu_pad_hint",
+                "Swipe here to move the cursor", null, null, null,
+                "Desliza aquí para mover el cursor");
+
         // ---- First launch
         put("tip_t", "Settings menu", "Menu des paramètres", "Einstellungsmenü", "Menu impostazioni", "Menú de ajustes",
                 "Menu de configurações", "Меню настроек", "設定メニュー", "설정 메뉴", "设置菜单", "設定選單");

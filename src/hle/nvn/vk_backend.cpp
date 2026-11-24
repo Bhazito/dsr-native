@@ -1518,7 +1518,8 @@ private:
         mip_skip_ = dsr::GetRuntime().config.texture_mip_skip > 0;
         if (mip_skip_) LOGI(kTag, "texture_mip_skip: big BC textures are loaded without their most detailed level");
         if (const int rw = dsr::GetRuntime().config.render_width, rh = dsr::GetRuntime().config.render_height;
-            (rw != 1280 || rh != 720) && rw > 0 && rh > 0 && dsr::GetRuntime().config.hud_box) {
+            (rw != 1280 || rh != 720 || dsr::GetRuntime().config.hud_adapt) && rw > 0 && rh > 0 &&
+            (dsr::GetRuntime().config.hud_box || dsr::GetRuntime().config.hud_adapt)) {
             // The largest 16:9 box in the frame (the whole frame at 16:9, e.g. with a render scale).
             hud_box_w_ = std::min(rw, rh * 16 / 9);
             hud_box_h_ = std::min(rh, hud_box_w_ * 9 / 16);
@@ -3173,6 +3174,7 @@ private:
         if (r != VK_SUCCESS) {
             static std::atomic<bool> logged{false};
             if (!logged.exchange(true)) LOGW(kTag, "vkQueueSubmit failed: %d%s", r, r == VK_ERROR_DEVICE_LOST ? " (device lost: the GPU hung)" : "");
+            if (r == VK_ERROR_DEVICE_LOST) GpuLost("vkQueueSubmit: device lost");
             vkQueueSubmit(queue_, 0, nullptr, sl.fence);  // the render thread waits on this fence
         }
         sl.submits_done.fetch_add(1, std::memory_order_release);
@@ -3251,6 +3253,35 @@ private:
                 vkGetFenceStatus(device_, sl.fence) == VK_SUCCESS)
                 DeliverReadbacks(sl);
     }
+    // A hung GPU (the Mali system driver after new areas load): nothing the game does afterwards can work (every frame
+    // waits 10 s for a dead queue), so the app restarts itself, once, unless it already did so a minute ago.
+    int fence_timeouts_ = 0;
+    std::atomic<bool> gpu_lost_{false};
+    void GpuLost(const char* why) {
+        if (gpu_lost_.exchange(true)) return;
+        LOGW(kTag, "GPU lost (%s)", why);
+        const dsr::RuntimeConfig& c = dsr::GetRuntime().config;
+        if (!c.gpu_hang_restart || dsr::platform::IsPaused()) return;
+        const std::string stamp = c.cache_dir.empty() ? std::string() : c.cache_dir + "/gpu_restart.stamp";
+        const long long now = std::chrono::duration_cast<std::chrono::seconds>(
+                                  std::chrono::system_clock::now().time_since_epoch()).count();
+        if (!stamp.empty()) {
+            if (FILE* f = fopen(stamp.c_str(), "r")) {
+                long long last = 0;
+                if (fscanf(f, "%lld", &last) != 1) last = 0;
+                fclose(f);
+                if (now - last < 60) {
+                    LOGW(kTag, "the app restarted for a hung GPU %lld s ago: not restarting again", now - last);
+                    return;
+                }
+            }
+            if (FILE* f = fopen(stamp.c_str(), "w")) {
+                fprintf(f, "%lld\n", now);
+                fclose(f);
+            }
+        }
+        dsr::platform::RestartApp(why);
+    }
     void NextSlot() {
         const int n = (slot_ + 1) % kSlots;
         Slot& sl = slots_[n];
@@ -3258,8 +3289,13 @@ private:
             WaitSubmitted(sl);
             MsTimer wait_timer(wait_ms_);
             VkResult r = vkWaitForFences(device_, 1, &sl.fence, VK_TRUE, 5000000000ull);
-            if (r != VK_SUCCESS)
+            if (r != VK_SUCCESS) {
                 LogOnce("fence", "GPU did not finish within 5 s (%d): the driver hung or lost the device", r);
+                // One timeout can be a very long frame; two in a row, or a lost device, is a hung GPU.
+                if (r == VK_ERROR_DEVICE_LOST || ++fence_timeouts_ >= 2) GpuLost("the GPU did not answer");
+            } else {
+                fence_timeouts_ = 0;
+            }
             DeliverReadbacks(sl);
             CollectGpuTime(sl);
             vkResetFences(device_, 1, &sl.fence);
@@ -4934,9 +4970,12 @@ private:
             const int fh = int(extent.height);
             const float sx = float(hud_box_w_) / float(extent.width), sy = float(hud_box_h_) / float(fh);
             const float x0 = float((int(extent.width) - hud_box_w_) / 2), y0 = float((fh - hud_box_h_) / 2);
-            d.dyn.vp.x = x0 + d.dyn.vp.x * sx;
+            float adx = 0, ady = 0;
+            HudAdaptShift(&adx, &ady);  // layout units
+            const float pdx = adx * float(hud_box_w_) / 1280.0f, pdy = ady * float(hud_box_h_) / 720.0f;  // pixels
+            d.dyn.vp.x = x0 + pdx + d.dyn.vp.x * sx;
             d.dyn.vp.width *= sx;
-            d.dyn.vp.y = y0 + d.dyn.vp.y * sy;
+            d.dyn.vp.y = y0 + pdy + d.dyn.vp.y * sy;
             d.dyn.vp.height *= sy;
             // Clip rectangles (menu text windows) are in the game's 1280x720 layout units, like the vertices; one
             // covering the whole frame (0,0 and the frame size) is the default and becomes the whole box.
@@ -4957,7 +4996,9 @@ private:
                 r = std::min(r, x0 + right * kx);
                 b = std::min(b, y0 + bottom * ky);
             }
-            const int il = int(std::floor(l)), it = int(std::floor(t)), ir = int(std::ceil(r)), ib = int(std::ceil(b));
+            l += pdx; r += pdx; t += pdy; b += pdy;  // a moved HUD takes its clip rectangle with it
+            const int il = std::max(0, int(std::floor(l))), it = std::max(0, int(std::floor(t)));
+            const int ir = std::min(int(extent.width), int(std::ceil(r))), ib = std::min(fh, int(std::ceil(b)));
             sc.offset = {il, it};
             sc.extent = {uint32_t(std::max(0, ir - il)), uint32_t(std::max(0, ib - it))};
             hud_draws_boxed_++;
@@ -6460,6 +6501,31 @@ private:
     int postfx_logged_ = 0;
     uint64_t postfx_dropped_ = 0;  // settings no_dof / no_bloom
     // HUD box for other aspect ratios (see Draw): size, 0 = off.
+    // hud_adapt: the HUD out from under the touch controls. The item slots (bottom left) move right until they clear
+    // the stick; the souls counter (bottom right) moves to the top, beside the top-right buttons, when the buttons
+    // would cover it. Menus are left alone (a menu dims the whole frame for several frames running).
+    bool hud_full_this_list_ = false, hud_menu_ = false;
+    int hud_menu_run_ = 0, hud_free_run_ = 0;
+    uint64_t hud_seen_list_ = ~0ull;
+    void HudAdaptShift(float* dx, float* dy) {
+        *dx = *dy = 0;
+        if (!dsr::GetRuntime().config.hud_adapt || !hud_b_ok_) return;
+        if (hud_seen_list_ != list_counter_) {  // a new list: was the last one a menu / fade?
+            if (hud_full_this_list_) { hud_menu_run_++; hud_free_run_ = 0; if (hud_menu_run_ >= 3) hud_menu_ = true; }
+            else { hud_free_run_++; hud_menu_run_ = 0; if (hud_free_run_ >= 6) hud_menu_ = false; }
+            hud_full_this_list_ = false;
+            hud_seen_list_ = list_counter_;
+        }
+        if (hud_menu_) return;
+        const float left = dsr::HudSafeLeft(), right = dsr::HudSafeRight();
+        const float cx = (hud_b_[0] + hud_b_[1]) * 0.5f, cy = (hud_b_[2] + hud_b_[3]) * 0.5f, margin = 24.0f;
+        if (cx < 560.0f && cy > 380.0f && left > 0.0f) {  // item slots, their name and count
+            *dx = std::min(std::max(left + margin - 90.0f, 0.0f), 380.0f);
+        } else if (cx > 960.0f && cy > 600.0f && right < 1190.0f + margin) {  // souls counter
+            *dx = -180.0f;
+            *dy = -580.0f;
+        }
+    }
     // Whether a draw on the final frame is one of the game's 2D HUD / menu draws to keep in a 16:9 box: its vertex
     // shader's c3 is the 2D projection for a 1280x720 layout (x * 2/1280 - 1, y * -2/720 + 1), and its vertices do
     // not cover the whole 1280x720 screen (full-screen fades and dimming are left to fill the frame).
@@ -6527,7 +6593,10 @@ private:
     // Whether a draw on the final frame is one of the game's 2D HUD / menu draws to keep in a 16:9 box: its vertex
     // shader's c3 is the 2D projection for a 1280x720 layout (x * 2/1280 - 1, y * -2/720 + 1), it blends, and its
     // vertices do not cover the whole 1280x720 screen (full-screen fades and dimming are left to fill the frame).
+    float hud_b_[4] = {0, 0, 0, 0};  // bounds of the draw HudBoxed just looked at (layout units)
+    bool hud_b_ok_ = false;
     bool HudBoxed(const DrawParams& p, const VertexInput& vin) {
+        hud_b_ok_ = false;
         float sx, sy;
         if (!Projection2D(&sx, &sy) || std::fabs(sx - 2.0f / 1280.0f) > 1e-6f || std::fabs(sy + 2.0f / 720.0f) > 1e-6f)
             return false;
@@ -6535,7 +6604,10 @@ private:
         if (!(st_.color.blend_enable & 1)) return false;
         float x0, x1, y0, y1;
         if (!DrawBounds(p, vin, &x0, &x1, &y0, &y1)) return true;
+        hud_b_[0] = x0; hud_b_[1] = x1; hud_b_[2] = y0; hud_b_[3] = y1;
+        hud_b_ok_ = true;
         const bool full = x0 <= 2.0f && x1 >= 1278.0f && y0 <= 2.0f && y1 >= 718.0f;
+        if (full) hud_full_this_list_ = true;
         const uint64_t hash = st_.program[0]->hash;
         if (hud_box_logged_.insert(hash * 2 + (full ? 1 : 0)).second)
             LOGI(kTag, "aspect ratio: HUD vertex shader %016llx (%s): %.0f..%.0f x %.0f..%.0f", (unsigned long long)hash,

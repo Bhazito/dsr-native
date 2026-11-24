@@ -377,6 +377,15 @@ void ReportGpuFrameTime(double ms) {
     g_gpu_frame_ms.store(prev > 0.0f ? prev + 0.1f * (float(ms) - prev) : float(ms), std::memory_order_relaxed);
 }
 float GpuFrameMsNow() { return g_gpu_frame_ms.load(std::memory_order_relaxed); }
+namespace {
+std::atomic<float> g_hud_safe_left{0.0f}, g_hud_safe_right{1280.0f};
+}  // namespace
+void SetHudSafe(float left, float right) {
+    g_hud_safe_left.store(left, std::memory_order_relaxed);
+    g_hud_safe_right.store(right, std::memory_order_relaxed);
+}
+float HudSafeLeft() { return g_hud_safe_left.load(std::memory_order_relaxed); }
+float HudSafeRight() { return g_hud_safe_right.load(std::memory_order_relaxed); }
 void SetMoviePlaying(bool playing) {
     playing ? ++g_movies : --g_movies;
     LOGI("hooks", "movie %s: frame rate %d fps", playing ? "started" : "ended", FrameRateNow());

@@ -40,6 +40,11 @@ public final class TouchControls extends View implements InputManager.InputDevic
     /** Not a Switch button: the on-screen button that opens the Port's settings menu. */
     static final int SETTINGS = 1 << 30;
     /**
+     * Not a Switch button: the on-screen MENU button. It presses + (the game's menu) and swaps the controls for the
+     * menu mode: a big d-pad, A / B / X / Y, the shoulders for the tabs, and a swipe pad that moves the cursor.
+     */
+    static final int MENUMODE = 1 << 29;
+    /**
      * Mobile style: the heavy attack waits this long for a swipe up (two hands) before it is pressed and held; a
      * tap released sooner is pressed when the finger lifts.
      */
@@ -49,6 +54,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     static native void nativeState(int buttons, float lx, float ly, float rx, float ry);
     static native void nativeVisible(boolean visible);
+    /** The game's HUD must stay between these x (in its 1280-wide layout): the stick is left of `left`, the buttons right of `right`. */
+    static native void nativeHudSafe(float left, float right);
 
     private static TouchControls sView;
     /** settings.txt touch_camera_recenter: a thumb resting on the camera stick brings it back to the centre. */
@@ -57,10 +64,27 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private static volatile Map<String, float[]> sLayout = new HashMap<>();
     /** Groups that can be moved, in settings.txt. */
     static final String[] GROUPS = {"face", "dpad", "stick", "zl", "l", "zr", "r", "minus", "plus", "l3", "lock",
-            "roll", "item", "act", "more", "cfg"};
+            "roll", "item", "act", "more", "cfg", "menu"};
 
     /** settings.txt touch_style: "mobile" (default: big attack button, arc of actions, drawer) or "classic". */
     static volatile boolean sMobile = true;
+    /** settings.txt hud_adapt: the game's HUD moves out from under the controls. */
+    static volatile boolean sHudAdapt = false;
+    /** settings.txt aspect_ratio ("16:9", "auto", "W:H"): where the game's picture sits in the window. */
+    static volatile String sAspect = "16:9";
+
+    static void setHudAdapt(boolean on) {
+        sHudAdapt = on;
+        final TouchControls v = sView;
+        if (v != null) v.post(v::relayout);
+        else nativeHudSafe(0f, 1280f);
+    }
+
+    static void setAspect(String a) {
+        sAspect = a == null || a.isEmpty() ? "16:9" : a;
+        final TouchControls v = sView;
+        if (v != null) v.post(v::relayout);
+    }
 
     static void setStyle(String s) {
         sMobile = !"classic".equals(s);
@@ -206,8 +230,11 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private boolean mShown = true;
 
-    private static final int K_BUTTON = 0, K_STICK = 1, K_RSTICK = 2, K_NONE = 3, K_ITEM = 4, K_GUARD = 5, K_HEAVY = 6;
+    private static final int K_BUTTON = 0, K_STICK = 1, K_RSTICK = 2, K_NONE = 3, K_ITEM = 4, K_GUARD = 5, K_HEAVY = 6,
+            K_MENUPAD = 7;
     private boolean mMore;  // mobile style: the drawer with the secondary buttons is open
+    /** Menu mode (the MENU button): the controls made for the game's menus (equipment, inventory, title). */
+    private boolean mMenuMode;
     private final float[] mStartX = new float[16], mStartY = new float[16];
     private final boolean[] mSwiped = new boolean[16];
     // Holds: per finger, a timer that fires after a press (guard/parry -> block, heavy attack -> pressed and held).
@@ -326,6 +353,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mButtons.add(new Button("LOCK", R3, true, "lock"));
         mButtons.add(new Button("\u2022\u2022\u2022", 0, true, "more"));
         mButtons.add(new Button("CFG", SETTINGS, true, "cfg"));
+        mButtons.add(new Button("MENU", MENUMODE, true, "menu"));
         mIcon.setStyle(Paint.Style.STROKE);
         mIcon.setStrokeCap(Paint.Cap.ROUND);
         mIcon.setStrokeJoin(Paint.Join.ROUND);
@@ -398,6 +426,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mShown = shown;
         releaseAll();
         nativeVisible(shown);
+        updateHudSafe();
         invalidate();
     }
 
@@ -511,6 +540,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         circ(R3, "lock", w - 1.0f * u, h - 7.5f * u, 1.1f * u);    // lock on
         circ(0, "more", w - 1.0f * u, 1.0f * u, 0.9f * u);
         circ(SETTINGS, "cfg", w - 2.4f * u, 1.0f * u, 0.9f * u);   // the Port's settings menu
+        circ(MENUMODE, "menu", w - 3.8f * u, 1.0f * u, 0.9f * u);  // the game's menus: the menu mode
         circ(X, "face", w - 2.4f * u, 3.0f * u, 1.1f * u);          // two hands (not shown: swipe up on HVY)
         float[] p = at("zl", w - 4.3f * u, 1.0f * u);
         place(ZL, p[0], p[1], 1.9f * u * sz("zl"), 1.0f * u * sz("zl"));  // parry (not shown: the guard button taps it)
@@ -525,8 +555,48 @@ public final class TouchControls extends View implements InputManager.InputDevic
         place(RIGHT, p[0] + ds, p[1], db, db);
     }
 
+    /**
+     * Menu mode: the game's menus (equipment, inventory, title) want a d-pad, A / B and the shoulder buttons, not combat
+     * actions. Big d-pad under the left thumb (holding it scrolls: the game repeats it), A / B / X / Y in the Switch
+     * layout under the right one, L / ZL and R / ZR for the tabs and pages, - / + at the top, and the rest of the
+     * screen is a swipe pad (a drag moves the cursor a step per distance).
+     */
+    private void layoutMenu(int w, int h, float u) {
+        final float dx = 3.3f * u, dy = h - 3.6f * u, d = 1.75f * u, s = 1.6f * u;
+        place(UP, dx, dy - d, s, s);
+        place(DOWN, dx, dy + d, s, s);
+        place(LEFT, dx - d, dy, s, s);
+        place(RIGHT, dx + d, dy, s, s);
+        final float fx = w - 3.4f * u, fy = h - 3.4f * u, fd = 1.8f * u, fs = 1.7f * u;
+        place(A, fx + fd, fy, fs, fs);
+        place(B, fx, fy + fd, fs, fs);
+        place(X, fx, fy - fd, fs, fs);
+        place(Y, fx - fd, fy, fs, fs);
+        place(ZL, 1.9f * u, 1.1f * u, 2.6f * u, 1.2f * u);
+        place(L, 1.9f * u, 2.6f * u, 2.6f * u, 1.2f * u);
+        place(ZR, w - 5.2f * u, 2.6f * u, 2.6f * u, 1.2f * u);
+        place(R, w - 2.1f * u, 2.6f * u, 2.6f * u, 1.2f * u);
+        place(MINUS, w / 2f - 1.3f * u, 0.9f * u, 1.0f * u, 1.0f * u);
+        place(PLUS, w / 2f + 1.3f * u, 0.9f * u, 1.0f * u, 1.0f * u);
+        place(SETTINGS, w - 2.4f * u, 1.0f * u, 0.9f * u, 0.9f * u);
+        place(MENUMODE, w - 3.8f * u, 1.0f * u, 0.9f * u, 0.9f * u);
+        // Hidden in this mode, kept somewhere on screen.
+        place(L3, 4.7f * u, h - 0.9f * u, u, u);
+        place(R3, w - 5.6f * u, h - 1.2f * u, u, u);
+        place(0, w - 1.0f * u, 1.0f * u, 0.9f * u, 0.9f * u);
+    }
+
     /** Mobile style hides the drawer's buttons until it is open (the editor shows everything). */
     private boolean vis(Button b) {
+        if (mMenuMode && !mEditing) {
+            switch (b.bit) {
+                case A: case B: case X: case Y: case L: case R: case ZL: case ZR: case PLUS: case MINUS:
+                case UP: case DOWN: case LEFT: case RIGHT: case SETTINGS: case MENUMODE:
+                    return true;
+                default:
+                    return false;
+            }
+        }
         if (b.bit == 0) return sMobile;
         if (b.bit == SETTINGS) return true;
         if (sMobile && (b.bit == X || b.bit == ZL)) return false;  // two hands / parry: gestures of other buttons
@@ -540,7 +610,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     private String labelOf(Button b) {
-        if (!sMobile) return b.label;
+        if (b.bit == MENUMODE) return mMenuMode ? "\u2715" : "MENU";
+        if (!sMobile || mMenuMode) return b.label;
         switch (b.bit) {
             case R: return "ATK";
             case ZR: return "HVY";
@@ -573,7 +644,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mH = h;
         float[] p;
         setClassicShapes(!sMobile);
-        if (sMobile) layoutMobile(w, h, u);
+        if (mMenuMode && !mEditing) layoutMenu(w, h, u);
+        else if (sMobile) layoutMobile(w, h, u);
         else {
         // Face buttons, Switch layout (X top, A right, B bottom, Y left).
         float[] f = at("face", w - 3.0f * u, h - 3.0f * u);
@@ -610,6 +682,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
         place(L3, p[0], p[1], 1.0f * u * sz("l3"), 1.0f * u * sz("l3"));
         p = at("cfg", w / 2f, 2.4f * u);
         place(SETTINGS, p[0], p[1], 1.0f * u * sz("cfg"), 1.0f * u * sz("cfg"));
+        p = at("menu", w / 2f + 1.6f * u, 2.4f * u);
+        place(MENUMODE, p[0], p[1], 1.0f * u * sz("menu"), 1.0f * u * sz("menu"));
         }
         // Stick: resting spot, and the area where a finger grabs it.
         mStickRadius = 1.6f * u * sz("stick");
@@ -628,6 +702,40 @@ public final class TouchControls extends View implements InputManager.InputDevic
         final float sb = 1.0f * u, sy = ty + bh / 2 + 0.35f * u + sb / 2, sx = 2.6f * u;
         mSizeBtn[0].set(w / 2f - sx - sb / 2, sy - sb / 2, w / 2f - sx + sb / 2, sy + sb / 2);
         mSizeBtn[1].set(w / 2f + sx - sb / 2, sy - sb / 2, w / 2f + sx + sb / 2, sy + sb / 2);
+        updateHudSafe();
+    }
+
+    /**
+     * hud_adapt: tells the game's renderer where the controls are, in the HUD's own 1280-wide layout (the HUD sits in a
+     * centred 16:9 box of the game's picture): the stick's right edge, and the left edge of the buttons around the
+     * bottom right. Nothing to avoid (0, 1280) when the setting is off, the controls are hidden, or a menu is up.
+     */
+    private void updateHudSafe() {
+        float left = 0f, right = 1280f;
+        if (sHudAdapt && mShown && !mMenuMode && !mEditing && mW > 0 && mH > 0) {
+            float aspect = 16f / 9f;
+            final String a = sAspect;
+            if ("auto".equals(a)) {
+                aspect = mW / mH;
+            } else if (a != null && a.indexOf(':') > 0) {
+                try {
+                    final String[] wh = a.split(":");
+                    final float w = Float.parseFloat(wh[0]), h = Float.parseFloat(wh[1]);
+                    if (w > 0 && h > 0) aspect = w / h;
+                } catch (NumberFormatException e) {
+                    aspect = 16f / 9f;
+                }
+            }
+            final float picW = Math.min(mW, mH * aspect), boxW = Math.min(picW, mH * 16f / 9f);
+            final float boxLeft = (mW - picW) / 2f + (picW - boxW) / 2f, k = 1280f / boxW;
+            left = (mStickBaseX + mStickRadius - boxLeft) * k;
+            float minX = mW;
+            for (Button b : mButtons)
+                if (b.bit != 0 && b.bit != SETTINGS && b.bit != MENUMODE && vis(b) && b.cy > 0.35f * mH && b.cx > 0.5f * mW)
+                    minX = Math.min(minX, b.cx - b.w / 2f);
+            right = (minX - boxLeft) * k;
+        }
+        nativeHudSafe(left, right);
     }
 
     // ---- layout editor --------------------------------------------------------------------------------------
@@ -667,6 +775,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private void startEdit(boolean temp, Runnable done) {
         mEditTemp = temp;
         mEditDone = done;
+        mMenuMode = false;
         releaseAll();
         mEditing = true;
         mSavedShown = mShown;
@@ -943,7 +1052,14 @@ public final class TouchControls extends View implements InputManager.InputDevic
             mKind[id] = K_NONE;
             releaseAll();
             SettingsMenu.show(mActivity);
-        } else if (b != null && sMobile && b.bit == L) {  // guard: a tap is the parry, holding blocks
+        } else if (b != null && b.bit == MENUMODE) {  // the game's menus: swap the controls, and open the menu
+            mKind[id] = K_NONE;
+            releaseAll();
+            mMenuMode = !mMenuMode;
+            mMore = false;
+            relayout();
+            if (mMenuMode) pulse(find(PLUS));  // + opens the game's menu (leaving the mode sends nothing)
+        } else if (b != null && sMobile && !mMenuMode && b.bit == L) {  // guard: a tap is the parry, holding blocks
             mKind[id] = K_GUARD;
             mOn[id] = b;
             mGuarding[id] = false;
@@ -958,13 +1074,13 @@ public final class TouchControls extends View implements InputManager.InputDevic
             };
             mHoldRun[id] = r;
             mHandler.postDelayed(r, GUARD_HOLD_MS);
-        } else if (b != null && sMobile && b.bit == Y) {  // item: tap uses it, a swipe changes the slot
+        } else if (b != null && sMobile && !mMenuMode && b.bit == Y) {  // item: tap uses it, a swipe changes the slot
             mKind[id] = K_ITEM;
             mOn[id] = b;
             mStartX[id] = x;
             mStartY[id] = y;
             mSwiped[id] = false;
-        } else if (b != null && sMobile && b.bit == ZR) {
+        } else if (b != null && sMobile && !mMenuMode && b.bit == ZR) {
             // heavy attack: a swipe up grabs the weapon with two hands; otherwise it is the heavy attack (a tap is
             // pressed when the finger lifts, a finger that stays is pressed and held after HEAVY_COMMIT_MS)
             mKind[id] = K_HEAVY;
@@ -988,6 +1104,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
             mKind[id] = K_BUTTON;
             mOn[id] = b;
             b.pressCount++;
+        } else if (mMenuMode) {  // the rest of the screen: a swipe pad for the cursor
+            mKind[id] = K_MENUPAD;
+            mStartX[id] = x;
+            mStartY[id] = y;
         } else if (mStickPointer < 0 && onStick(x, y)) {
             mKind[id] = K_STICK;
             mStickPointer = id;
@@ -1040,6 +1160,15 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 if (!mSwiped[id] && Math.max(Math.abs(dx), Math.abs(dy)) > 0.7f * mU) {
                     mSwiped[id] = true;
                     pulse(find(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? RIGHT : LEFT) : (dy > 0 ? DOWN : UP)));
+                }
+                break;
+            }
+            case K_MENUPAD: {  // a step of the d-pad per distance dragged, in the dominant direction
+                float dx = x - mStartX[id], dy = y - mStartY[id];
+                if (Math.max(Math.abs(dx), Math.abs(dy)) >= 0.9f * mU) {
+                    pulse(find(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? RIGHT : LEFT) : (dy > 0 ? DOWN : UP)));
+                    mStartX[id] = x;
+                    mStartY[id] = y;
                 }
                 break;
             }
@@ -1117,7 +1246,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     private static boolean hasSkin(Button b) {
         switch (b.bit) {
-            case R: case ZR: case L: case A: case B: case Y: case R3: case SETTINGS:
+            case R: case ZR: case L: case A: case B: case Y: case R3: case SETTINGS: case MENUMODE:
                 return true;
             default:
                 return false;
@@ -1126,12 +1255,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     private void line(Canvas c, float x1, float y1, float x2, float y2) {
         c.drawLine(x1, y1, x2, y2, mIcon);
-    }
-
-    private void sword(Canvas c, float x, float y, float s) {
-        line(c, x - s, y + s, x + s, y - s);  // blade and handle
-        final float px = x - 0.4f * s, py = y + 0.4f * s, d = 0.45f * s;
-        line(c, px - d, py - d, px + d, py + d);  // cross guard
     }
 
     /** A small arrow head at (x, y) pointing along (dx, dy), for the swipe hints. */
@@ -1151,81 +1274,60 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mText.setColor(oc);
     }
 
+    private final Paint mSoul = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    /**
+     * A mobile-style button: its Dark Souls icon (SoulsIcons), a caption under it where the button has gestures, and
+     * the swipe hints (the chevrons) the item and heavy-attack buttons have.
+     */
     private void drawSkin(Canvas c, Button b, boolean on) {
-        final float x = b.cx, y = b.cy, s = b.w * 0.24f, cap = Math.max(8f, b.w * 0.115f);
-        mIcon.setColor(on ? 0xFF000000 : 0xFFF2E3B3);
+        final float x = b.cx, y = b.cy, cap = Math.max(8f, b.w * 0.115f);
+        mIcon.setColor(on ? 0xFF000000 : 0xFFF2E3B3);  // chevrons and captions
         mIcon.setStyle(Paint.Style.STROKE);
         mIcon.setStrokeWidth(Math.max(2f, b.w * 0.06f));
+        final boolean captioned = b.bit == ZR || b.bit == L || b.bit == A;
+        final float size = b.w * (captioned ? 0.60f : 0.70f), iy = captioned ? y - b.w * 0.07f : y;
         switch (b.bit) {
-            case R:  // attack: sword
-                sword(c, x, y, s * 1.2f);
+            case R:  // attack
+                SoulsIcons.draw(c, "attack", x, y, size * 1.12f, on, mSoul);
                 break;
-            case ZR:  // heavy attack: thick sword; swipe up = two hands
-                mIcon.setStrokeWidth(Math.max(3f, b.w * 0.09f));
-                sword(c, x, y - s * 0.2f, s);
+            case ZR:  // heavy attack; swipe up = two hands
+                SoulsIcons.draw(c, "heavy", x, iy, size * 1.08f, on, mSoul);
                 caption(c, "2H", x, y + b.w * 0.34f, cap, on);
                 mIcon.setAlpha(150);
                 mIcon.setStrokeWidth(Math.max(2f, b.w * 0.04f));
                 chevron(c, x, y - b.w * 0.38f, 0f, -1f, b.w * 0.055f);
                 break;
-            case L: {  // guard: shield; tap = parry, hold = block
-                mPath.reset();
-                mPath.moveTo(x - 0.8f * s, y - 0.9f * s);
-                mPath.lineTo(x + 0.8f * s, y - 0.9f * s);
-                mPath.lineTo(x + 0.8f * s, y + 0.05f * s);
-                mPath.quadTo(x + 0.8f * s, y + 0.65f * s, x, y + 0.95f * s);
-                mPath.quadTo(x - 0.8f * s, y + 0.65f * s, x - 0.8f * s, y + 0.05f * s);
-                mPath.close();
-                c.drawPath(mPath, mIcon);
-                line(c, x, y - 0.9f * s, x, y + 0.95f * s);
+            case L:  // guard; tap = parry, hold = block
+                SoulsIcons.draw(c, "guard", x, iy, size, on, mSoul);
                 caption(c, "TAP/HOLD", x, y + b.w * 0.36f, cap, on);
                 break;
-            }
-            case A:  // dodge: double chevron; tap = roll, hold = run
-                for (int k = 0; k < 2; k++) {
-                    final float ox = x + (k - 0.5f) * 0.85f * s;
-                    line(c, ox - 0.45f * s, y - 0.8f * s, ox + 0.35f * s, y);
-                    line(c, ox + 0.35f * s, y, ox - 0.45f * s, y + 0.8f * s);
-                }
+            case A:  // dodge; tap = roll, hold = run
+                SoulsIcons.draw(c, "dodge", x, iy, size * 1.05f, on, mSoul);
                 caption(c, "ROLL/RUN", x, y + b.w * 0.36f, cap, on);
                 break;
-            case B: {  // use / interact: open hand
-                mRect.set(x - 0.6f * s, y - 0.05f * s, x + 0.6f * s, y + 0.95f * s);
-                c.drawRoundRect(mRect, 0.3f * s, 0.3f * s, mIcon);
-                for (int k = 0; k < 4; k++) {
-                    final float fx = x + (k - 1.5f) * 0.4f * s;
-                    line(c, fx, y - 0.05f * s, fx, y - (k == 1 || k == 2 ? 1.05f : 0.85f) * s);
-                }
+            case B:  // use / interact
+                SoulsIcons.draw(c, "use", x, y, size, on, mSoul);
                 break;
-            }
-            case Y: {  // item: flask; tap = use, swipes = d-pad (up spell, down item, right weapon, left shield)
-                line(c, x - 0.28f * s, y - 0.95f * s, x - 0.28f * s, y - 0.25f * s);
-                line(c, x + 0.28f * s, y - 0.95f * s, x + 0.28f * s, y - 0.25f * s);
-                line(c, x - 0.45f * s, y - 0.95f * s, x + 0.45f * s, y - 0.95f * s);
-                c.drawCircle(x, y + 0.35f * s, 0.7f * s, mIcon);
+            case Y: {  // item: tap = use, swipes = d-pad (up spell, down item, right weapon, left shield)
+                SoulsIcons.draw(c, "item", x, y, size * 0.92f, on, mSoul);
                 mIcon.setAlpha(150);
                 mIcon.setStrokeWidth(Math.max(2f, b.w * 0.04f));
-                final float g = b.w * 0.38f, r = b.w * 0.055f;
+                final float g = b.w * 0.40f, r = b.w * 0.055f;
                 chevron(c, x - g, y, -1f, 0f, r);
                 chevron(c, x + g, y, 1f, 0f, r);
                 chevron(c, x, y - g, 0f, -1f, r);
                 chevron(c, x, y + g, 0f, 1f, r);
                 break;
             }
-            case R3:  // lock on: crosshair
-                c.drawCircle(x, y, 0.55f * s, mIcon);
-                line(c, x - 1.15f * s, y, x - 0.8f * s, y);
-                line(c, x + 0.8f * s, y, x + 1.15f * s, y);
-                line(c, x, y - 1.15f * s, x, y - 0.8f * s);
-                line(c, x, y + 0.8f * s, x, y + 1.15f * s);
+            case R3:  // lock on
+                SoulsIcons.draw(c, "lock", x, y, size * 0.95f, on, mSoul);
                 break;
-            case SETTINGS:  // the Port's settings: gear
-                c.drawCircle(x, y, 0.5f * s, mIcon);
-                for (int k = 0; k < 8; k++) {
-                    final double a = Math.PI * k / 4.0;
-                    final float cs = (float) Math.cos(a), sn = (float) Math.sin(a);
-                    line(c, x + cs * 0.8f * s, y + sn * 0.8f * s, x + cs * 1.1f * s, y + sn * 1.1f * s);
-                }
+            case SETTINGS:  // the Port's settings
+                SoulsIcons.draw(c, "cfg", x, y, size * 0.95f, on, mSoul);
+                break;
+            case MENUMODE:  // the game's menus
+                SoulsIcons.draw(c, "menu", x, y, size * 1.0f, on, mSoul);
                 break;
             default:
                 break;
@@ -1238,8 +1340,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
     protected void onDraw(Canvas c) {
         if (!mShown) return;
         if (mEditing) c.drawColor(0x50000000);
-        // Stick (the knob stays inside the ring).
+        // Stick (the knob stays inside the ring); the menu mode has none (a swipe pad instead).
         final float bx = mStickBaseX, by = mStickBaseY;
+        if (!mMenuMode || mEditing) {
         mFill.setColor(mEditing && ("stick".equals(mDragGroup) || "stick".equals(mSelGroup)) ? 0xA0C9A55C : 0x40000000);
         c.drawCircle(bx, by, mStickRadius, mFill);
         c.drawCircle(bx, by, mStickRadius, mStroke);
@@ -1271,11 +1374,18 @@ public final class TouchControls extends View implements InputManager.InputDevic
             mFill.setColor((a << 24) | 0xFFFFFF);
             c.drawCircle(mRBaseX + dx, mRBaseY + dy, mRRadius * 0.45f, mFill);
         }
+        } else {
+            mText.setColor(0x66FFFFFF);
+            final float size = mText.getTextSize();
+            mText.setTextSize(size * 0.8f);
+            c.drawText(Strings.t("menu_pad_hint"), mW / 2f, mH * 0.58f, mText);
+            mText.setTextSize(size);
+        }
         // Buttons.
         for (Button b : mButtons) {
             if (!vis(b)) continue;
             boolean on = b.pressCount > 0 || (b.bit == 0 && mMore);
-            final boolean skin = sMobile && hasSkin(b);
+            final boolean skin = sMobile && hasSkin(b) && (!mMenuMode || b.bit == SETTINGS);
             mFill.setColor(mEditing && (b.group.equals(mDragGroup) || b.group.equals(mSelGroup)) ? 0xC0C9A55C
                     : on ? 0x90FFFFFF : 0x50000000);
             if (skin) mStroke.setColor(0xFFC9A55C);  // skin: gold ring, icon inside

@@ -13,6 +13,12 @@ using CreateUserFileFn = int (*)(const char* name, const char* mime_type);
 void SetCreateUserFile(CreateUserFileFn fn);
 int CreateUserFile(const char* name, const char* mime_type);
 
+// Relaunches the whole app (new process: the native runtime and the GPU driver start clean). Used when the GPU hangs
+// and the game cannot go on. Asynchronous; false if the platform cannot (then nothing happens).
+using RestartAppFn = bool (*)(const char* reason);
+void SetRestartApp(RestartAppFn fn);
+bool RestartApp(const char* reason);
+
 // Asks the player for a line of text (the game's software keyboard). Asynchronous: the result is
 // delivered with DeliverText and collected with TakeText. Returns false if no text input is available.
 using RequestTextFn = bool (*)(const char* title, const std::u16string& initial, int max_length);

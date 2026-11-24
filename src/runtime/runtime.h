@@ -30,6 +30,12 @@ struct RuntimeConfig {
     // diagnostics: when the GPU needs over 40 ms per frame, record a GPU capture (the log gets the GPU ms of every
     // pass and what each draws), at most 4 a session, 40 s apart
     bool auto_profile = true;
+    // gpu_hang_restart = 1: when the GPU hangs (the driver stops answering, device lost) the app restarts itself
+    // instead of staying frozen (the Mali system driver does this a while after new areas load).
+    bool gpu_hang_restart = true;
+    // hud_adapt = 1: the game's HUD moves out from under the touch controls (the item slots to the right of the stick,
+    // the souls counter to the top, away from the buttons). The controls report their edges (SetHudSafe).
+    bool hud_adapt = false;
     // Frames the game may run ahead of the GPU at a present: 1 or 2; 0 = automatic (1 up to 20 fps, else 2). Fewer
     // frames ahead = what is on screen is closer to what the game is doing (hits seen late at low frame rates).
     int present_queue = 0;
@@ -138,6 +144,11 @@ int FrameRateNow();  // the rate the frame limiter paces to now (the cap, or the
 // dynamic frame rate (fps = auto) weighs against the frame period.
 void ReportGpuFrameTime(double ms);
 float GpuFrameMsNow();  // the smoothed value (0 = not known yet)
+// Touch controls (hud_adapt): the x (in the game's 1280-wide HUD layout) left of which the stick covers the screen and
+// right of which the buttons do. left <= 0 and right >= 1280: nothing to avoid.
+void SetHudSafe(float left, float right);
+float HudSafeLeft();
+float HudSafeRight();
 // Whether the GPU samples BC textures itself (natively or through BCeNabler): 1 yes, 0 no (converted on the CPU),
 // -1 not known yet (no Vulkan device). The menu turns texture_mip_skip on with performance mode only without BC.
 void SetGpuHasBc(bool has);

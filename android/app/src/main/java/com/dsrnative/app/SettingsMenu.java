@@ -97,32 +97,9 @@ public final class SettingsMenu {
         TouchControls.sRecenter = !"0".equals(v.get("touch_camera_recenter"));
         TouchControls.sMobile = !"classic".equals(v.get("touch_style"));
         TouchControls.setLayout(v.get("touch_layout"));
+        TouchControls.sHudAdapt = "1".equals(v.get("hud_adapt"));
+        TouchControls.sAspect = v.get("aspect_ratio") == null ? "16:9" : v.get("aspect_ratio");
         if ("1".equals(v.get("fps_counter"))) FpsCounter.apply(activity, true);
-        showFirstLaunchTip(activity);
-    }
-
-    /** The first time the game starts: how to open this menu. */
-    private static void showFirstLaunchTip(final Activity activity) {
-        final SharedPreferences prefs = activity.getSharedPreferences("dsrnative", Context.MODE_PRIVATE);
-        if (prefs.getBoolean("menu_tip_shown", false)) return;
-        activity.runOnUiThread(() -> new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-            if (activity.isFinishing() || sOpen != null || TouchControls.sEditing) return;
-            try {
-                AlertDialog d = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                        .setTitle(Strings.t("tip_t"))
-                        .setMessage(Strings.t("tip"))
-                        .setPositiveButton(Strings.t("ok"), null)
-                        .create();
-                d.setOnDismissListener(x -> {
-                    if (sOpen == null && !TouchControls.sEditing) nativeMenuOpen(false);
-                });
-                nativeMenuOpen(true);  // the game waits while the tip shows
-                GameActivity.showImmersive(d);
-                prefs.edit().putBoolean("menu_tip_shown", true).apply();
-            } catch (Exception e) {
-                android.util.Log.w("DSRNative", "settings menu: could not show the first-launch tip", e);
-            }
-        }, 1500));
     }
 
     /** Called by native code when - and + have been held for a second. */
@@ -284,8 +261,8 @@ public final class SettingsMenu {
     private LinearLayout mBody;
     private ScrollView mScroll;
     private static final String[] TAB_KEYS = {"tab_driver", "tab_settings", "tab_graphics", "tab_touch", "tab_cheats",
-            "tab_language"};
-    private static final int TAB_GRAPHICS = 2, TAB_TOUCH = 3, TAB_CHEATS = 4, TAB_LANGUAGE = 5;
+            "tab_language", "tab_advanced"};
+    private static final int TAB_GRAPHICS = 2, TAB_TOUCH = 3, TAB_CHEATS = 4, TAB_LANGUAGE = 5, TAB_ADVANCED = 6;
     private final TextView[] mTabs = new TextView[TAB_KEYS.length];
     private TextView mHint, mClose, mScaleLabel;
     private int mTab = 0;
@@ -421,6 +398,7 @@ public final class SettingsMenu {
             case TAB_GRAPHICS: buildGraphicsTab(); break;
             case TAB_TOUCH: buildTouchTab(); break;
             case TAB_CHEATS: buildCheatsTab(); break;
+            case TAB_ADVANCED: buildAdvancedTab(); break;
             default: buildLanguageTab(); break;
         }
         mScroll.scrollTo(0, 0);
@@ -462,6 +440,55 @@ public final class SettingsMenu {
                 "0");
         toggle("mali_barriers", Strings.t("malib_t"), Strings.t("malib_n") + " " + Strings.t("changes_next"), "1", "0",
                 "0");
+    }
+
+    // ---- Advanced tab: the settings.txt options that had no switch here -----------------------------------------
+
+    private void buildAdvancedTab() {
+        final String nx = " " + Strings.t("changes_next");
+        note(Strings.t("adv_n"));
+
+        section(Strings.t("sec_adv_perf"));
+        choice("present_queue", Strings.t("pq_t"), Strings.t("pq_n") + nx, new String[] {"0", "1", "2"},
+                new String[] {Strings.t("pq_auto"), "1", "2"}, "0");
+        choice("bc_budget_ms", Strings.t("bcb_t"), Strings.t("bcb_n") + nx, new String[] {"0", "6", "12", "25"},
+                new String[] {Strings.t("off"), "6 ms", "12 ms", "25 ms"}, "12");
+        toggle("async_pipelines", Strings.t("async_t"), Strings.t("async_n") + nx, "1", "0", "1");
+        toggle("record_thread", Strings.t("rec_t"), Strings.t("rec_n") + nx, "1", "0", "1");
+        choice("max_anisotropy", Strings.t("aniso_t"), Strings.t("aniso_n") + nx, new String[] {"0", "1", "2", "4"},
+                new String[] {Strings.t("aniso_game"), "1x", "2x", "4x"}, "0");
+        choice("min_fps", Strings.t("minfps_t"), Strings.t("minfps_n") + nx, new String[] {"15", "20", "25", "30"},
+                new String[] {"15 fps", "20 fps", "25 fps", "30 fps"}, "20");
+
+        section(Strings.t("sec_adv_gfx"));
+        choice("gamma", Strings.t("gamma_t"), Strings.t("gamma_n") + nx, new String[] {"1.0", "1.2", "1.4", "1.6"},
+                new String[] {"1.0", "1.2", "1.4", "1.6"}, "1.0");
+        toggle("hud_box", Strings.t("hudbox_t"), Strings.t("hudbox_n") + nx, "1", "0", "1");
+        toggle("compositor_scaling", Strings.t("comp_t"), Strings.t("comp_n") + nx, "1", "0", "1");
+        toggle("shader_depth_test", Strings.t("sdt_t"), Strings.t("sdt_n") + nx, "1", "0", "1");
+        toggle("lrz_workaround", Strings.t("lrz_t"), Strings.t("lrz_n") + nx, "1", "0", "0");
+        toggle("render_pass_objects", Strings.t("rpo_t"), Strings.t("rpo_n") + nx, "1", "0", "0");
+        toggle("gpu_compression", Strings.t("gpuc_t"), Strings.t("gpuc_n") + nx, "1", "0", "0");
+        toggle("bc_enabler", Strings.t("bce_t"), Strings.t("bce_n") + nx, "1", "0", "1");
+        toggle("bc_etc2", Strings.t("bcetc_t"), Strings.t("bcetc_n") + nx, "1", "0", "1");
+        choice("shadow_compare", Strings.t("shcmp_t"), Strings.t("shcmp_n") + nx, new String[] {"0", "1", "2", "3"},
+                new String[] {"0", "1", "2", "3"}, "0");
+
+        section(Strings.t("sec_adv_sys"));
+        toggle("gpu_hang_restart", Strings.t("hang_t"), Strings.t("hang_n") + nx, "1", "0", "1");
+        toggle("fast_cores", Strings.t("fast_t"), Strings.t("fast_n") + nx, "1", "0", "1");
+        toggle("pin_render_thread", Strings.t("pin_t"), Strings.t("pin_n") + nx, "1", "0", "0");
+        toggle("audio_smooth", Strings.t("audio_t"), Strings.t("audio_n") + nx, "1", "0", "0");
+        toggle("game_hooks", Strings.t("hooks_t"), Strings.t("hooks_n") + nx, "1", "0", "1");
+
+        section(Strings.t("sec_adv_diag"));
+        toggle("profile", Strings.t("prof_t"), Strings.t("prof_n") + nx, "1", "0", "1");
+        toggle("auto_profile", Strings.t("autop_t"), Strings.t("autop_n") + nx, "1", "0", "1");
+        toggle("auto_capture", Strings.t("autoc_t"), Strings.t("autoc_n") + nx, "1", "0", "0");
+        choice("skip_small_passes", Strings.t("skipsm_t"), Strings.t("skipsm_n") + nx,
+                new String[] {"0", "4096", "14400", "57600"}, new String[] {Strings.t("off"), "4096", "14400", "57600"}, "0");
+        choice("hole_test", Strings.t("hole_t"), Strings.t("hole_n") + nx, new String[] {"0", "1", "2", "128"},
+                new String[] {Strings.t("off"), "1", "2", "128"}, "0");
     }
 
     // ---- Driver tab ---------------------------------------------------------------------------------------------
@@ -740,6 +767,7 @@ public final class SettingsMenu {
         toggle("touch_controls", Strings.t("touch_t"), Strings.t("changes_now"), "1", "0", "1");
         choice("touch_style", Strings.t("tstyle_t"), Strings.t("tstyle_n"), new String[] {"mobile", "classic"},
                 new String[] {Strings.t("tstyle_mobile"), Strings.t("tstyle_classic")}, "mobile");
+        toggle("hud_adapt", Strings.t("hud_t"), Strings.t("hud_n") + " " + Strings.t("changes_next"), "1", "0", "0");
         choice("touch_opacity", Strings.t("opacity_t"), null, new String[] {"0.3", "0.5", "0.7", "1.0"},
                 new String[] {"30%", "50%", "70%", "100%"}, "0.7");
         choice("touch_camera_speed", Strings.t("camspeed_t"), null, new String[] {"0.75", "1.0", "1.5", "2.0"},
@@ -1390,7 +1418,11 @@ public final class SettingsMenu {
                     parse(mValues.get("touch_camera_speed"), 1.0f));
             now = true;
         }
-        if (key.equals("aspect_ratio")) updateScaleLabel(parse(mValues.get("render_scale"), 1.0f));
+        if (key.equals("hud_adapt")) TouchControls.setHudAdapt("1".equals(value));
+        if (key.equals("aspect_ratio")) {
+            TouchControls.setAspect(value);
+            updateScaleLabel(parse(mValues.get("render_scale"), 1.0f));
+        }
         if (now)
             Toast.makeText(mA, Strings.t("applied", title), Toast.LENGTH_SHORT).show();
         else

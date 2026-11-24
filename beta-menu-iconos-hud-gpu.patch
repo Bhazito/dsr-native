@@ -1,0 +1,1320 @@
+diff --git a/android/app/src/main/java/com/dsrnative/app/GameActivity.java b/android/app/src/main/java/com/dsrnative/app/GameActivity.java
+index b73bdb3..b2f5845 100644
+--- a/android/app/src/main/java/com/dsrnative/app/GameActivity.java
++++ b/android/app/src/main/java/com/dsrnative/app/GameActivity.java
+@@ -101,7 +101,7 @@ public class GameActivity extends NativeActivity {
+      * lives in its own process: it starts GameActivity again and kills this process, which also works while the
+      * native threads are stuck waiting for a hung GPU.
+      */
+-    void restartApp() {
++    public void restartApp() {
+         try {
+             Intent i = new Intent(this, RestartActivity.class);
+             i.putExtra(RestartActivity.EXTRA_PID, android.os.Process.myPid());
+diff --git a/android/app/src/main/java/com/dsrnative/app/SettingsMenu.java b/android/app/src/main/java/com/dsrnative/app/SettingsMenu.java
+index a32c821..b90955b 100644
+--- a/android/app/src/main/java/com/dsrnative/app/SettingsMenu.java
++++ b/android/app/src/main/java/com/dsrnative/app/SettingsMenu.java
+@@ -97,32 +97,9 @@ public final class SettingsMenu {
+         TouchControls.sRecenter = !"0".equals(v.get("touch_camera_recenter"));
+         TouchControls.sMobile = !"classic".equals(v.get("touch_style"));
+         TouchControls.setLayout(v.get("touch_layout"));
++        TouchControls.sHudAdapt = "1".equals(v.get("hud_adapt"));
++        TouchControls.sAspect = v.get("aspect_ratio") == null ? "16:9" : v.get("aspect_ratio");
+         if ("1".equals(v.get("fps_counter"))) FpsCounter.apply(activity, true);
+-        showFirstLaunchTip(activity);
+-    }
+-
+-    /** The first time the game starts: how to open this menu. */
+-    private static void showFirstLaunchTip(final Activity activity) {
+-        final SharedPreferences prefs = activity.getSharedPreferences("dsrnative", Context.MODE_PRIVATE);
+-        if (prefs.getBoolean("menu_tip_shown", false)) return;
+-        activity.runOnUiThread(() -> new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+-            if (activity.isFinishing() || sOpen != null || TouchControls.sEditing) return;
+-            try {
+-                AlertDialog d = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+-                        .setTitle(Strings.t("tip_t"))
+-                        .setMessage(Strings.t("tip"))
+-                        .setPositiveButton(Strings.t("ok"), null)
+-                        .create();
+-                d.setOnDismissListener(x -> {
+-                    if (sOpen == null && !TouchControls.sEditing) nativeMenuOpen(false);
+-                });
+-                nativeMenuOpen(true);  // the game waits while the tip shows
+-                GameActivity.showImmersive(d);
+-                prefs.edit().putBoolean("menu_tip_shown", true).apply();
+-            } catch (Exception e) {
+-                android.util.Log.w("DSRNative", "settings menu: could not show the first-launch tip", e);
+-            }
+-        }, 1500));
+     }
+ 
+     /** Called by native code when - and + have been held for a second. */
+@@ -284,8 +261,8 @@ public final class SettingsMenu {
+     private LinearLayout mBody;
+     private ScrollView mScroll;
+     private static final String[] TAB_KEYS = {"tab_driver", "tab_settings", "tab_graphics", "tab_touch", "tab_cheats",
+-            "tab_language"};
+-    private static final int TAB_GRAPHICS = 2, TAB_TOUCH = 3, TAB_CHEATS = 4, TAB_LANGUAGE = 5;
++            "tab_language", "tab_advanced"};
++    private static final int TAB_GRAPHICS = 2, TAB_TOUCH = 3, TAB_CHEATS = 4, TAB_LANGUAGE = 5, TAB_ADVANCED = 6;
+     private final TextView[] mTabs = new TextView[TAB_KEYS.length];
+     private TextView mHint, mClose, mScaleLabel;
+     private int mTab = 0;
+@@ -421,6 +398,7 @@ public final class SettingsMenu {
+             case TAB_GRAPHICS: buildGraphicsTab(); break;
+             case TAB_TOUCH: buildTouchTab(); break;
+             case TAB_CHEATS: buildCheatsTab(); break;
++            case TAB_ADVANCED: buildAdvancedTab(); break;
+             default: buildLanguageTab(); break;
+         }
+         mScroll.scrollTo(0, 0);
+@@ -464,6 +442,55 @@ public final class SettingsMenu {
+                 "0");
+     }
+ 
++    // ---- Advanced tab: the settings.txt options that had no switch here -----------------------------------------
++
++    private void buildAdvancedTab() {
++        final String nx = " " + Strings.t("changes_next");
++        note(Strings.t("adv_n"));
++
++        section(Strings.t("sec_adv_perf"));
++        choice("present_queue", Strings.t("pq_t"), Strings.t("pq_n") + nx, new String[] {"0", "1", "2"},
++                new String[] {Strings.t("pq_auto"), "1", "2"}, "0");
++        choice("bc_budget_ms", Strings.t("bcb_t"), Strings.t("bcb_n") + nx, new String[] {"0", "6", "12", "25"},
++                new String[] {Strings.t("off"), "6 ms", "12 ms", "25 ms"}, "12");
++        toggle("async_pipelines", Strings.t("async_t"), Strings.t("async_n") + nx, "1", "0", "1");
++        toggle("record_thread", Strings.t("rec_t"), Strings.t("rec_n") + nx, "1", "0", "1");
++        choice("max_anisotropy", Strings.t("aniso_t"), Strings.t("aniso_n") + nx, new String[] {"0", "1", "2", "4"},
++                new String[] {Strings.t("aniso_game"), "1x", "2x", "4x"}, "0");
++        choice("min_fps", Strings.t("minfps_t"), Strings.t("minfps_n") + nx, new String[] {"15", "20", "25", "30"},
++                new String[] {"15 fps", "20 fps", "25 fps", "30 fps"}, "20");
++
++        section(Strings.t("sec_adv_gfx"));
++        choice("gamma", Strings.t("gamma_t"), Strings.t("gamma_n") + nx, new String[] {"1.0", "1.2", "1.4", "1.6"},
++                new String[] {"1.0", "1.2", "1.4", "1.6"}, "1.0");
++        toggle("hud_box", Strings.t("hudbox_t"), Strings.t("hudbox_n") + nx, "1", "0", "1");
++        toggle("compositor_scaling", Strings.t("comp_t"), Strings.t("comp_n") + nx, "1", "0", "1");
++        toggle("shader_depth_test", Strings.t("sdt_t"), Strings.t("sdt_n") + nx, "1", "0", "1");
++        toggle("lrz_workaround", Strings.t("lrz_t"), Strings.t("lrz_n") + nx, "1", "0", "0");
++        toggle("render_pass_objects", Strings.t("rpo_t"), Strings.t("rpo_n") + nx, "1", "0", "0");
++        toggle("gpu_compression", Strings.t("gpuc_t"), Strings.t("gpuc_n") + nx, "1", "0", "0");
++        toggle("bc_enabler", Strings.t("bce_t"), Strings.t("bce_n") + nx, "1", "0", "1");
++        toggle("bc_etc2", Strings.t("bcetc_t"), Strings.t("bcetc_n") + nx, "1", "0", "1");
++        choice("shadow_compare", Strings.t("shcmp_t"), Strings.t("shcmp_n") + nx, new String[] {"0", "1", "2", "3"},
++                new String[] {"0", "1", "2", "3"}, "0");
++
++        section(Strings.t("sec_adv_sys"));
++        toggle("gpu_hang_restart", Strings.t("hang_t"), Strings.t("hang_n") + nx, "1", "0", "1");
++        toggle("fast_cores", Strings.t("fast_t"), Strings.t("fast_n") + nx, "1", "0", "1");
++        toggle("pin_render_thread", Strings.t("pin_t"), Strings.t("pin_n") + nx, "1", "0", "0");
++        toggle("audio_smooth", Strings.t("audio_t"), Strings.t("audio_n") + nx, "1", "0", "0");
++        toggle("game_hooks", Strings.t("hooks_t"), Strings.t("hooks_n") + nx, "1", "0", "1");
++
++        section(Strings.t("sec_adv_diag"));
++        toggle("profile", Strings.t("prof_t"), Strings.t("prof_n") + nx, "1", "0", "1");
++        toggle("auto_profile", Strings.t("autop_t"), Strings.t("autop_n") + nx, "1", "0", "1");
++        toggle("auto_capture", Strings.t("autoc_t"), Strings.t("autoc_n") + nx, "1", "0", "0");
++        choice("skip_small_passes", Strings.t("skipsm_t"), Strings.t("skipsm_n") + nx,
++                new String[] {"0", "4096", "14400", "57600"}, new String[] {Strings.t("off"), "4096", "14400", "57600"}, "0");
++        choice("hole_test", Strings.t("hole_t"), Strings.t("hole_n") + nx, new String[] {"0", "1", "2", "128"},
++                new String[] {Strings.t("off"), "1", "2", "128"}, "0");
++    }
++
+     // ---- Driver tab ---------------------------------------------------------------------------------------------
+ 
+     private static String driverLabel(String d) {
+@@ -740,6 +767,7 @@ public final class SettingsMenu {
+         toggle("touch_controls", Strings.t("touch_t"), Strings.t("changes_now"), "1", "0", "1");
+         choice("touch_style", Strings.t("tstyle_t"), Strings.t("tstyle_n"), new String[] {"mobile", "classic"},
+                 new String[] {Strings.t("tstyle_mobile"), Strings.t("tstyle_classic")}, "mobile");
++        toggle("hud_adapt", Strings.t("hud_t"), Strings.t("hud_n") + " " + Strings.t("changes_next"), "1", "0", "0");
+         choice("touch_opacity", Strings.t("opacity_t"), null, new String[] {"0.3", "0.5", "0.7", "1.0"},
+                 new String[] {"30%", "50%", "70%", "100%"}, "0.7");
+         choice("touch_camera_speed", Strings.t("camspeed_t"), null, new String[] {"0.75", "1.0", "1.5", "2.0"},
+@@ -1390,7 +1418,11 @@ public final class SettingsMenu {
+                     parse(mValues.get("touch_camera_speed"), 1.0f));
+             now = true;
+         }
+-        if (key.equals("aspect_ratio")) updateScaleLabel(parse(mValues.get("render_scale"), 1.0f));
++        if (key.equals("hud_adapt")) TouchControls.setHudAdapt("1".equals(value));
++        if (key.equals("aspect_ratio")) {
++            TouchControls.setAspect(value);
++            updateScaleLabel(parse(mValues.get("render_scale"), 1.0f));
++        }
+         if (now)
+             Toast.makeText(mA, Strings.t("applied", title), Toast.LENGTH_SHORT).show();
+         else
+diff --git a/android/app/src/main/java/com/dsrnative/app/SoulsIcons.java b/android/app/src/main/java/com/dsrnative/app/SoulsIcons.java
+new file mode 100644
+index 0000000..34e8c51
+--- /dev/null
++++ b/android/app/src/main/java/com/dsrnative/app/SoulsIcons.java
+@@ -0,0 +1,211 @@
++package com.dsrnative.app;
++
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.Path;
++
++import java.util.HashMap;
++import java.util.Map;
++
++/**
++ * The touch controls' icons, drawn as vectors (a Dark Souls look: a longsword, a greatsword with an ember slash, an
++ * estus flask, a heater shield, a roll, a gauntlet, the lock-on reticle, a cog with an ember heart and the coiled
++ * sword of a bonfire). Each icon is a list of layers on a 100 x 100 box; a layer is a path (absolute M, L, Q, C, Z
++ * commands), a fill and a stroke from the palette, a stroke width and an opacity. A pressed button (light background)
++ * uses the inverted palette.
++ */
++final class SoulsIcons {
++    // Palette: L parchment, G gold, D ink, E ember, F flame, S steel, T steel shadow, R leather, K dark steel.
++    private static final int[] NORMAL = {0xFFF2E3B3, 0xFFC9A55C, 0xFF1B1408, 0xFFE2762B, 0xFFFFC46B, 0xFFD5DADD, 0xFFAEB6BB, 0xFF8A5A2B, 0xFF39414A};
++    private static final int[] PRESSED = {0xFF2A2110, 0xFF4A3A14, 0xFFF4EBCF, 0xFF9A3F0C, 0xFFB5651C, 0xFF34302A, 0xFF26231D, 0xFF4A2C10, 0xFFCFC8B0};
++
++    private static final class Layer {
++        final Path path = new Path();
++        final int fill, stroke;
++        final float width, alpha;
++
++        Layer(String d, int fill, int stroke, float width, float alpha) {
++            this.fill = fill;
++            this.stroke = stroke;
++            this.width = width;
++            this.alpha = alpha;
++            parse(d, path);
++        }
++    }
++
++    private static Layer L(String d, int fill, int stroke, float width, float alpha) {
++        return new Layer(d, fill, stroke, width, alpha);
++    }
++
++    /** Path data: absolute M, L, Q, C and Z commands, numbers separated by spaces. */
++    private static void parse(String d, Path p) {
++        final String[] t = d.trim().split("\\s+");
++        int i = 0;
++        while (i < t.length) {
++            final char cmd = t[i++].charAt(0);
++            switch (cmd) {
++                case 'M':
++                    p.moveTo(f(t[i]), f(t[i + 1]));
++                    i += 2;
++                    break;
++                case 'L':
++                    p.lineTo(f(t[i]), f(t[i + 1]));
++                    i += 2;
++                    break;
++                case 'Q':
++                    p.quadTo(f(t[i]), f(t[i + 1]), f(t[i + 2]), f(t[i + 3]));
++                    i += 4;
++                    break;
++                case 'C':
++                    p.cubicTo(f(t[i]), f(t[i + 1]), f(t[i + 2]), f(t[i + 3]), f(t[i + 4]), f(t[i + 5]));
++                    i += 6;
++                    break;
++                case 'Z':
++                    p.close();
++                    break;
++                default:
++                    return;
++            }
++        }
++    }
++
++    private static float f(String s) {
++        return Float.parseFloat(s);
++    }
++
++    private static final Map<String, Layer[]> ICONS = new HashMap<>();
++
++    static {
++        ICONS.put("attack", new Layer[] {
++            L("M 82.5 17.5 L 80.1 30.6 L 49.6 61 L 39 50.4 L 69.4 19.9 Z", 5, 2, 2.4f, 1f),
++            L("M 82.5 17.5 L 80.1 30.6 L 49.6 61 L 44.3 55.7 Z", 6, -1, 0f, 1f),
++            L("M 74 26 L 47.9 52.1", -1, 2, 1.6f, 1f),
++            L("M 32 41.9 L 58.1 68 Q 60.6 70.5 58.1 73 L 57.4 73.7 Q 54.9 76.2 52.5 73.7 L 26.3 47.5 Q 23.8 45.1 26.3 42.6 L 27 41.9 Q 29.5 39.4 32 41.9 Z", 1, 2, 2.2f, 1f),
++            L("M 30.3 45.9 C 28.7 47.5 26 47.5 24.4 45.9 C 22.8 44.3 22.8 41.6 24.4 40 C 26 38.3 28.7 38.3 30.3 40 C 32 41.6 32 44.3 30.3 45.9 Z", 1, 2, 2f, 1f),
++            L("M 60 75.6 C 58.4 77.2 55.7 77.2 54.1 75.6 C 52.5 74 52.5 71.3 54.1 69.7 C 55.7 68 58.4 68 60 69.7 C 61.7 71.3 61.7 74 60 75.6 Z", 1, 2, 2f, 1f),
++            L("M 38.8 60 L 40 61.2 Q 41.9 63.1 40 64.9 L 31.7 73.3 Q 29.8 75.1 28 73.3 L 26.7 72 Q 24.9 70.2 26.7 68.3 L 35.1 60 Q 36.9 58.1 38.8 60 Z", 7, 2, 2f, 1f),
++            L("M 33.4 61.7 L 39.7 65.2", -1, 2, 1.3f, 1f),
++            L("M 29.8 65.2 L 36.2 68.7", -1, 2, 1.3f, 1f),
++            L("M 26.3 68.7 L 32.7 72.3", -1, 2, 1.3f, 1f),
++            L("M 28.1 79 C 26.1 80.9 23 80.9 21 79 C 19.1 77 19.1 73.9 21 71.9 C 23 70 26.1 70 28.1 71.9 C 30 73.9 30 77 28.1 79 Z", 1, 2, 2.2f, 1f)});
++        ICONS.put("heavy", new Layer[] {
++            L("M 8 74 C 8 40 30 14 74 10 C 48 22 34 44 32 74 Z", 3, -1, 0f, 0.9f),
++            L("M 14 78 C 14 48 34 24 70 16 C 46 30 34 52 33 78 Z", 4, -1, 0f, 0.55f),
++            L("M 79.9 20.1 L 78.6 32.8 L 51.3 60.2 L 39.8 48.7 L 67.2 21.4 Z", 5, 2, 2.4f, 1f),
++            L("M 79.9 20.1 L 78.6 32.8 L 51.3 60.2 L 45.5 54.5 Z", 6, -1, 0f, 1f),
++            L("M 72.3 27.7 L 48.7 51.3", -1, 2, 1.6f, 1f),
++            L("M 33.1 40.8 L 59.2 66.9 Q 61.5 69.1 59.2 71.3 L 58.6 72 Q 56.4 74.2 54.1 72 L 28 45.9 Q 25.8 43.6 28 41.4 L 28.7 40.8 Q 30.9 38.5 33.1 40.8 Z", 1, 2, 2.2f, 1f),
++            L("M 31.7 44.4 C 30.2 45.9 27.8 45.9 26.3 44.4 C 24.8 42.9 24.8 40.5 26.3 39.1 C 27.8 37.6 30.2 37.6 31.7 39.1 C 33.1 40.5 33.1 42.9 31.7 44.4 Z", 1, 2, 2f, 1f),
++            L("M 60.9 73.7 C 59.5 75.2 57.1 75.2 55.6 73.7 C 54.1 72.2 54.1 69.8 55.6 68.3 C 57.1 66.9 59.5 66.9 60.9 68.3 C 62.4 69.8 62.4 72.2 60.9 73.7 Z", 1, 2, 2f, 1f),
++            L("M 40.5 58.3 L 41.7 59.5 Q 43.3 61.1 41.7 62.8 L 34.8 69.7 Q 33.1 71.3 31.5 69.7 L 30.3 68.5 Q 28.7 66.9 30.3 65.2 L 37.2 58.3 Q 38.9 56.7 40.5 58.3 Z", 7, 2, 2f, 1f),
++            L("M 35.7 59.9 L 41.4 63", -1, 2, 1.3f, 1f),
++            L("M 32.5 63 L 38.2 66.2", -1, 2, 1.3f, 1f),
++            L("M 29.3 66.2 L 35 69.4", -1, 2, 1.3f, 1f),
++            L("M 31.5 74.8 C 29.8 76.6 26.9 76.6 25.2 74.8 C 23.4 73.1 23.4 70.2 25.2 68.5 C 26.9 66.7 29.8 66.7 31.5 68.5 C 33.3 70.2 33.3 73.1 31.5 74.8 Z", 1, 2, 2.2f, 1f)});
++        ICONS.put("item", new Layer[] {
++            L("M 47 4 L 53 4 Q 56 4 56 7 L 56 11 Q 56 14 53 14 L 47 14 Q 44 14 44 11 L 44 7 Q 44 4 47 4 Z", 7, 2, 2.2f, 1f),
++            L("M 42 13 L 58 13 Q 61 13 61 16 L 61 17 Q 61 20 58 20 L 42 20 Q 39 20 39 17 L 39 16 Q 39 13 42 13 Z", 1, 2, 2.2f, 1f),
++            L("M 43 20 L 57 20 L 57 38 L 43 38 Z", 8, 1, 3f, 1f),
++            L("M 77 64 C 77 78.9 64.9 91 50 91 C 35.1 91 23 78.9 23 64 C 23 49.1 35.1 37 50 37 C 64.9 37 77 49.1 77 64 Z", 8, 1, 3.4f, 1f),
++            L("M 73.8 67.3 L 73 70.7 L 71.9 73.9 L 70.2 76.9 L 68.2 79.7 L 65.7 82.1 L 63 84.2 L 60 85.8 L 56.8 87 L 53.4 87.8 L 50 88 L 46.6 87.8 L 43.2 87 L 40 85.8 L 37 84.2 L 34.3 82.1 L 31.8 79.7 L 29.8 76.9 L 28.1 73.9 L 27 70.7 L 26.2 67.3 Z", 3, -1, 0f, 1f),
++            L("M 72.6 72.2 L 71 75.5 L 69 78.6 L 66.6 81.3 L 63.8 83.7 L 60.6 85.5 L 57.2 86.9 L 53.7 87.7 L 50 88 L 46.3 87.7 L 42.8 86.9 L 39.4 85.5 L 36.2 83.7 L 33.4 81.3 L 31 78.6 L 29 75.5 L 27.4 72.2 L 36.1 72 L 38.1 74.7 L 40.6 76.9 L 43.5 78.6 L 46.7 79.7 L 50 80 L 53.3 79.7 L 56.5 78.6 L 59.4 76.9 L 61.9 74.7 L 63.9 72 Z", 4, -1, 0f, 0.55f),
++            L("M 36 60 L 64 60", -1, 4, 2.2f, 1f),
++            L("M 30.7 58.8 L 31.4 56.5 L 32.5 54.4 L 33.7 52.4 L 35.3 50.5 L 37 48.8 L 38.9 47.4 L 41 46.2 L 43.2 45.2", -1, 0, 3f, 0.85f),
++            L("M 60.4 74 C 60.4 75.3 59.3 76.4 58 76.4 C 56.7 76.4 55.6 75.3 55.6 74 C 55.6 72.7 56.7 71.6 58 71.6 C 59.3 71.6 60.4 72.7 60.4 74 Z", 4, -1, 0f, 1f),
++            L("M 45.8 78 C 45.8 79 45 79.8 44 79.8 C 43 79.8 42.2 79 42.2 78 C 42.2 77 43 76.2 44 76.2 C 45 76.2 45.8 77 45.8 78 Z", 4, -1, 0f, 1f)});
++        ICONS.put("guard", new Layer[] {
++            L("M 20 10 L 80 10 L 80 46 C 80 70 64 84 50 95 C 36 84 20 70 20 46 Z", 8, 1, 3.6f, 1f),
++            L("M 25.4 17.6 L 74.6 17.6 L 74.6 47.1 C 74.6 66.8 61.5 78.2 50 87.3 C 38.5 78.2 25.4 66.8 25.4 47.1 Z", -1, 0, 1.6f, 0.7f),
++            L("M 44 15 L 56 15 L 56 66 L 50 78 L 44 66 Z", 1, 2, 1.8f, 1f),
++            L("M 31 30 L 69 30 Q 71 30 71 32 L 71 37 Q 71 39 69 39 L 31 39 Q 29 39 29 37 L 29 32 Q 29 30 31 30 Z", 1, 2, 1.8f, 1f),
++            L("M 55.5 34.5 C 55.5 37.5 53 40 50 40 C 47 40 44.5 37.5 44.5 34.5 C 44.5 31.5 47 29 50 29 C 53 29 55.5 31.5 55.5 34.5 Z", 0, 2, 1.6f, 1f),
++            L("M 26 14 L 26 40", -1, 0, 2f, 0.35f)});
++        ICONS.put("dodge", new Layer[] {
++            L("M 78.6 66.5 L 75 71.5 L 70.6 75.8 L 65.4 79.2 L 59.7 81.5 L 53.7 82.8 L 47.5 82.9 L 41.5 81.9 L 35.7 79.7 L 30.4 76.6 L 25.8 72.4 L 22.1 67.6 L 19.3 62.1 L 17.6 56.1 L 17 50 L 17.6 43.9 L 19.3 37.9 L 22.1 32.4 L 25.8 27.6 L 30.4 23.4 L 35.7 20.3 L 41.5 18.1 L 47.5 17.1 L 53.7 17.2 L 59.7 18.5 L 65.4 20.8 L 70.6 24.2 L 75 28.5 L 78.6 33.5", -1, 1, 7.5f, 1f),
++            L("M 86.1 46.5 L 89 27.5 L 68.2 39.5 Z", 1, 2, 2f, 1f),
++            L("M 36 58 C 36 40 56 34 66 46 C 60 42 46 44 44 56 C 43 64 52 68 58 62 C 54 76 36 74 36 58 Z", 0, 2, 2f, 1f),
++            L("M 66 40 C 66 43.3 63.3 46 60 46 C 56.7 46 54 43.3 54 40 C 54 36.7 56.7 34 60 34 C 63.3 34 66 36.7 66 40 Z", 5, 2, 2f, 1f),
++            L("M 5 30 L 16 30", -1, 1, 3f, 0.7f),
++            L("M 5 47 L 16 47", -1, 1, 3f, 0.7f),
++            L("M 5 64 L 16 64", -1, 1, 3f, 0.7f)});
++        ICONS.put("use", new Layer[] {
++            L("M 33.5 80 L 66.5 80 Q 70 80 70 83.5 L 70 87.5 Q 70 91 66.5 91 L 33.5 91 Q 30 91 30 87.5 L 30 83.5 Q 30 80 33.5 80 Z", 7, 1, 2.4f, 1f),
++            L("M 7.7 54.9 L 7.7 54.9 Q 12 51.5 15.4 55.8 L 25.8 69.2 Q 29.2 73.6 24.9 77 L 24.9 77 Q 20.6 80.3 17.2 76 L 6.7 62.6 Q 3.3 58.3 7.7 54.9 Z", 1, 2, 2.2f, 1f),
++            L("M 36.7 26 L 36.8 26 Q 41.5 26 41.5 30.7 L 41.5 65.3 Q 41.5 70 36.8 70 L 36.7 70 Q 32 70 32 65.3 L 32 30.7 Q 32 26 36.7 26 Z", 1, 2, 2f, 1f),
++            L("M 33.5 43 L 40 43", -1, 2, 1.4f, 1f),
++            L("M 46.7 16 L 46.8 16 Q 51.5 16 51.5 20.7 L 51.5 65.3 Q 51.5 70 46.8 70 L 46.7 70 Q 42 70 42 65.3 L 42 20.7 Q 42 16 46.7 16 Z", 1, 2, 2f, 1f),
++            L("M 43.5 33 L 50 33", -1, 2, 1.4f, 1f),
++            L("M 56.7 19 L 56.8 19 Q 61.5 19 61.5 23.7 L 61.5 65.3 Q 61.5 70 56.8 70 L 56.7 70 Q 52 70 52 65.3 L 52 23.7 Q 52 19 56.7 19 Z", 1, 2, 2f, 1f),
++            L("M 53.5 36 L 60 36", -1, 2, 1.4f, 1f),
++            L("M 66.7 29 L 66.8 29 Q 71.5 29 71.5 33.7 L 71.5 65.3 Q 71.5 70 66.8 70 L 66.7 70 Q 62 70 62 65.3 L 62 33.7 Q 62 29 66.7 29 Z", 1, 2, 2f, 1f),
++            L("M 63.5 46 L 70 46", -1, 2, 1.4f, 1f),
++            L("M 39 46 L 64 46 Q 73 46 73 55 L 73 75 Q 73 84 64 84 L 39 84 Q 30 84 30 75 L 30 55 Q 30 46 39 46 Z", 1, 2, 2.2f, 1f),
++            L("M 38 58 L 65 58", -1, 2, 1.6f, 0.8f),
++            L("M 54.9 68 C 54.9 69.9 53.4 71.4 51.5 71.4 C 49.6 71.4 48.1 69.9 48.1 68 C 48.1 66.1 49.6 64.6 51.5 64.6 C 53.4 64.6 54.9 66.1 54.9 68 Z", 3, 2, 1.2f, 1f)});
++        ICONS.put("lock", new Layer[] {
++            L("M 69 50 C 69 60.5 60.5 69 50 69 C 39.5 69 31 60.5 31 50 C 31 39.5 39.5 31 50 31 C 60.5 31 69 39.5 69 50 Z", -1, 1, 4.5f, 1f),
++            L("M 56 50 C 56 53.3 53.3 56 50 56 C 46.7 56 44 53.3 44 50 C 44 46.7 46.7 44 50 44 C 53.3 44 56 46.7 56 50 Z", 3, 2, 1.6f, 1f),
++            L("M 50 8 L 50 26", -1, 1, 5.5f, 1f),
++            L("M 92 50 L 74 50", -1, 1, 5.5f, 1f),
++            L("M 50 92 L 50 74", -1, 1, 5.5f, 1f),
++            L("M 8 50 L 26 50", -1, 1, 5.5f, 1f),
++            L("M 68.4 31.6 L 62.7 37.3", -1, 0, 3f, 0.8f),
++            L("M 68.4 68.4 L 62.7 62.7", -1, 0, 3f, 0.8f),
++            L("M 31.6 68.4 L 37.3 62.7", -1, 0, 3f, 0.8f),
++            L("M 31.6 31.6 L 37.3 37.3", -1, 0, 3f, 0.8f)});
++        ICONS.put("cfg", new Layer[] {
++            L("M 43.4 8.5 L 56.6 8.5 L 57.8 21 L 65 24 L 74.7 16 L 84 25.3 L 76 35 L 79 42.2 L 91.5 43.4 L 91.5 56.6 L 79 57.8 L 76 65 L 84 74.7 L 74.7 84 L 65 76 L 57.8 79 L 56.6 91.5 L 43.4 91.5 L 42.2 79 L 35 76 L 25.3 84 L 16 74.7 L 24 65 L 21 57.8 L 8.5 56.6 L 8.5 43.4 L 21 42.2 L 24 35 L 16 25.3 L 25.3 16 L 35 24 L 42.2 21 Z", 1, 2, 2.4f, 1f),
++            L("M 80 50 C 80 66.6 66.6 80 50 80 C 33.4 80 20 66.6 20 50 C 20 33.4 33.4 20 50 20 C 66.6 20 80 33.4 80 50 Z", 1, 2, 2.4f, 1f),
++            L("M 69 50 C 69 60.5 60.5 69 50 69 C 39.5 69 31 60.5 31 50 C 31 39.5 39.5 31 50 31 C 60.5 31 69 39.5 69 50 Z", 8, 2, 2.4f, 1f),
++            L("M 50 36 C 43 45 43 52 50 62 C 57 52 57 45 50 36 Z", 3, 2, 1.4f, 1f),
++            L("M 50 48 L 50 58", -1, 4, 2.6f, 1f)});
++        ICONS.put("menu", new Layer[] {
++            L("M 50 52 C 34 66 30 82 38 94 L 62 94 C 70 82 66 66 50 52 Z", 3, -1, 0f, 0.95f),
++            L("M 50 64 C 42 74 41 84 46 94 L 54 94 C 59 84 58 74 50 64 Z", 4, -1, 0f, 1f),
++            L("M 16 94 L 84 94", -1, 1, 5f, 1f),
++            L("M 24 89 L 76 95", -1, 7, 4f, 1f),
++            L("M 76 89 L 24 95", -1, 7, 4f, 1f),
++            L("M 50 2 L 55 11 L 55 64 L 45 64 L 45 11 Z", 5, 2, 2.2f, 1f),
++            L("M 50 2 L 55 11 L 55 64 L 50 64 Z", 6, -1, 0f, 1f),
++            L("M 36 62 L 64 62 Q 67 62 67 65 L 67 66 Q 67 69 64 69 L 36 69 Q 33 69 33 66 L 33 65 Q 33 62 36 62 Z", 1, 2, 2f, 1f),
++            L("M 49 68 L 51 68 Q 53 68 53 70 L 53 76 Q 53 78 51 78 L 49 78 Q 47 78 47 76 L 47 70 Q 47 68 49 68 Z", 7, 2, 1.8f, 1f),
++            L("M 36 23 Q 50 11 64 23", -1, 1, 3.4f, 1f),
++            L("M 36 23 Q 50 33 64 23", -1, 7, 2.6f, 0.9f),
++            L("M 36 34 Q 50 22 64 34", -1, 1, 3.4f, 1f),
++            L("M 36 34 Q 50 44 64 34", -1, 7, 2.6f, 0.9f),
++            L("M 36 45 Q 50 33 64 45", -1, 1, 3.4f, 1f),
++            L("M 36 45 Q 50 55 64 45", -1, 7, 2.6f, 0.9f),
++            L("M 36 56 Q 50 44 64 56", -1, 1, 3.4f, 1f),
++            L("M 36 56 Q 50 66 64 56", -1, 7, 2.6f, 0.9f)});
++    }
++
++    /** Draws the icon centred on (cx, cy), `size` pixels wide; `on` = the button is pressed. */
++    static void draw(Canvas c, String name, float cx, float cy, float size, boolean on, Paint paint) {
++        final Layer[] layers = ICONS.get(name);
++        if (layers == null) return;
++        final int[] pal = on ? PRESSED : NORMAL;
++        c.save();
++        c.translate(cx - size / 2f, cy - size / 2f);
++        c.scale(size / 100f, size / 100f);
++        paint.setStrokeJoin(Paint.Join.ROUND);
++        paint.setStrokeCap(Paint.Cap.ROUND);
++        for (Layer l : layers) {
++            final int a = Math.round(255 * l.alpha);
++            if (l.fill >= 0) {
++                paint.setStyle(Paint.Style.FILL);
++                paint.setColor(pal[l.fill]);
++                paint.setAlpha(a);
++                c.drawPath(l.path, paint);
++            }
++            if (l.stroke >= 0 && l.width > 0) {
++                paint.setStyle(Paint.Style.STROKE);
++                paint.setStrokeWidth(l.width);
++                paint.setColor(pal[l.stroke]);
++                paint.setAlpha(a);
++                c.drawPath(l.path, paint);
++            }
++        }
++        paint.setAlpha(255);
++        c.restore();
++    }
++}
+diff --git a/android/app/src/main/java/com/dsrnative/app/Strings.java b/android/app/src/main/java/com/dsrnative/app/Strings.java
+index f2bfdc4..60f43e3 100644
+--- a/android/app/src/main/java/com/dsrnative/app/Strings.java
++++ b/android/app/src/main/java/com/dsrnative/app/Strings.java
+@@ -904,6 +904,197 @@ final class Strings {
+                 "Язык игры изменится при следующем запуске.", "ゲームの言語は次回起動時に切り替わります。",
+                 "게임 언어는 다음에 게임을 시작할 때 바뀝니다.", "游戏语言将在下次启动游戏时切换。", "遊戲語言將在下次啟動遊戲時切換。");
+ 
++        // ---- Advanced tab, HUD adapt, menu mode (English and Spanish; the other languages show the English)
++        put("tab_advanced",
++                "Advanced", null, null, null,
++                "Avanzado");
++        put("adv_n",
++                "Settings for tuning and diagnostics. Most take effect the next time the game starts. If something breaks, put it back to its default.", null, null, null,
++                "Ajustes para afinar y diagnosticar. Casi todos se aplican al reiniciar el juego. Si algo falla, devuélvelo a su valor por defecto.");
++        put("sec_adv_perf",
++                "Performance", null, null, null,
++                "Rendimiento");
++        put("sec_adv_gfx",
++                "Graphics", null, null, null,
++                "Gráficos");
++        put("sec_adv_sys",
++                "System", null, null, null,
++                "Sistema");
++        put("sec_adv_diag",
++                "Diagnostics", null, null, null,
++                "Diagnóstico");
++        put("pq_t",
++                "Frames ahead of the GPU", null, null, null,
++                "Frames de adelanto sobre la GPU");
++        put("pq_n",
++                "How many frames the game may run ahead of the GPU. Fewer = what you see is closer to what the game is doing (hits seen late at low frame rates).", null, null, null,
++                "Cuántos frames puede adelantarse el juego a la GPU. Menos = lo que ves está más cerca de lo que hace el juego (golpes vistos tarde con pocos FPS).");
++        put("pq_auto",
++                "Auto (1 up to 20 fps)", null, null, null,
++                "Auto (1 hasta 20 fps)");
++        put("bcb_t",
++                "Texture conversion budget", null, null, null,
++                "Presupuesto de conversión de texturas");
++        put("bcb_n",
++                "Time per frame the CPU may spend converting textures (GPUs without BC support). Over it, textures wait a few frames instead of freezing the game.", null, null, null,
++                "Tiempo por frame que la CPU puede gastar convirtiendo texturas (GPU sin soporte BC). Si se pasa, las texturas esperan unos frames en vez de congelar el juego.");
++        put("async_t",
++                "Compile shaders in the background", null, null, null,
++                "Compilar shaders en segundo plano");
++        put("async_n",
++                "New GPU pipelines compile in the background (no hitch; a new object may show a frame late).", null, null, null,
++                "Los pipelines nuevos de la GPU se compilan en segundo plano (sin tirones; un objeto nuevo puede aparecer un frame tarde).");
++        put("rec_t",
++                "Recording thread", null, null, null,
++                "Hilo de grabación");
++        put("rec_n",
++                "Records GPU commands on a second CPU thread (faster).", null, null, null,
++                "Graba los comandos de la GPU en un segundo hilo de la CPU (más rápido).");
++        put("aniso_t",
++                "Anisotropic filtering limit", null, null, null,
++                "Límite de filtrado anisotrópico");
++        put("aniso_n",
++                "Caps the game's texture filtering; lower is lighter on the GPU.", null, null, null,
++                "Limita el filtrado de texturas del juego; menos pesa menos en la GPU.");
++        put("aniso_game",
++                "Game's own", null, null, null,
++                "El del juego");
++        put("minfps_t",
++                "Lowest automatic frame rate", null, null, null,
++                "FPS mínimo en modo automático");
++        put("minfps_n",
++                "With frame rate on auto, the lowest cap the game may drop to.", null, null, null,
++                "Con los FPS en automático, el tope más bajo al que puede bajar.");
++        put("gamma_t",
++                "Gamma", null, null, null,
++                "Gamma");
++        put("gamma_n",
++                "Extra display gamma on top of the in-game brightness (1.0 = as the game draws it; 1.2 - 1.6 lifts dark areas).", null, null, null,
++                "Gamma extra de pantalla sobre el brillo del juego (1.0 = como lo dibuja el juego; 1.2 - 1.6 aclara las zonas oscuras).");
++        put("hudbox_t",
++                "HUD in a centred box", null, null, null,
++                "HUD en un recuadro centrado");
++        put("hudbox_n",
++                "On other aspect ratios, keeps the HUD and menus in a centred 16:9 box.", null, null, null,
++                "Con otras proporciones de pantalla, mantiene el HUD y los menús en un recuadro 16:9 centrado.");
++        put("comp_t",
++                "System scaling", null, null, null,
++                "Escalado del sistema");
++        put("comp_n",
++                "The system scales the game's frame to the screen instead of the GPU filling a screen-sized image every frame.", null, null, null,
++                "El sistema escala el frame del juego a la pantalla en lugar de que la GPU rellene una imagen del tamaño de la pantalla cada frame.");
++        put("sdt_t",
++                "Depth test fix in shaders", null, null, null,
++                "Arreglo del test de profundidad");
++        put("sdt_n",
++                "Fixes see-through squares in smoke, fog and glow. Turn off only for testing.", null, null, null,
++                "Arregla cuadrados transparentes en humo, niebla y brillos. Apágalo solo para pruebas.");
++        put("lrz_t",
++                "Depth refresh (LRZ workaround)", null, null, null,
++                "Refresco de profundidad (LRZ)");
++        put("lrz_n",
++                "Refreshes depth buffers written by shaders before reusing them. Experimental.", null, null, null,
++                "Refresca los buffers de profundidad escritos por shaders antes de reutilizarlos. Experimental.");
++        put("rpo_t",
++                "Render pass objects", null, null, null,
++                "Objetos de render pass");
++        put("rpo_n",
++                "Uses render pass objects even if the driver has dynamic rendering (for drivers where it misbehaves).", null, null, null,
++                "Usa objetos de render pass aunque el driver tenga renderizado dinámico (para drivers donde falla).");
++        put("gpuc_t",
++                "Keep GPU compression", null, null, null,
++                "Mantener compresión de la GPU");
++        put("gpuc_n",
++                "Older Adreno GPUs: images keep their bandwidth compression (can cause purple streaks).", null, null, null,
++                "GPU Adreno antiguas: las imágenes conservan su compresión (puede causar rayas moradas).");
++        put("bce_t",
++                "BC texture patch (Adreno 6xx)", null, null, null,
++                "Parche de texturas BC (Adreno 6xx)");
++        put("bce_n",
++                "On Adreno 6xx system drivers, patches in the compressed texture formats the GPU supports but the driver hides.", null, null, null,
++                "En drivers del sistema Adreno 6xx, activa los formatos de textura comprimida que la GPU soporta pero el driver oculta.");
++        put("bcetc_t",
++                "BC to ETC2 conversion", null, null, null,
++                "Conversión de BC a ETC2");
++        put("bcetc_n",
++                "On GPUs without BC, BC1 textures are re-encoded as ETC2 (same size) instead of decoded to RGBA8 (4x larger).", null, null, null,
++                "En GPU sin BC, las texturas BC1 se recodifican a ETC2 (mismo tamaño) en vez de decodificarse a RGBA8 (4 veces más grandes).");
++        put("shcmp_t",
++                "Shadow comparison (test)", null, null, null,
++                "Comparación de sombras (prueba)");
++        put("shcmp_n",
++                "0 = as the game; 1 = swapped; 2 = always shadowed; 3 = always lit. For diagnosing shadows.", null, null, null,
++                "0 = como el juego; 1 = invertida; 2 = siempre en sombra; 3 = siempre iluminado. Para diagnosticar sombras.");
++        put("hang_t",
++                "Restart if the GPU hangs", null, null, null,
++                "Reiniciar si la GPU se cuelga");
++        put("hang_n",
++                "If the driver stops answering (device lost), the app restarts itself instead of staying frozen. Progress since the last save is lost.", null, null, null,
++                "Si el driver deja de responder (dispositivo perdido), la app se reinicia sola en vez de quedarse congelada. Se pierde el progreso desde el último guardado.");
++        put("fast_t",
++                "Fast cores for key threads", null, null, null,
++                "Núcleos rápidos para hilos clave");
++        put("fast_n",
++                "Keeps the game's main, recording and submit threads on the performance cores.", null, null, null,
++                "Mantiene los hilos principal, de grabación y de envío del juego en los núcleos de rendimiento.");
++        put("pin_t",
++                "Pin the render thread", null, null, null,
++                "Fijar el hilo de render");
++        put("pin_n",
++                "Keeps the render thread on the fastest CPU core (was slower on some chips).", null, null, null,
++                "Mantiene el hilo de render en el núcleo más rápido (fue más lento en algunos chips).");
++        put("audio_t",
++                "Smoothed audio", null, null, null,
++                "Audio suavizado");
++        put("audio_n",
++                "Releases audio buffers to the game at a smoothed pace (experimental).", null, null, null,
++                "Entrega los búferes de audio al juego a ritmo suavizado (experimental).");
++        put("hooks_t",
++                "Game patches", null, null, null,
++                "Parches del juego");
++        put("hooks_n",
++                "Off installs none of the engine patches (frame rate, resolution, log hooks): the game runs as on the Switch.", null, null, null,
++                "Apagado no instala ningún parche del motor (FPS, resolución, registros): el juego corre como en la Switch.");
++        put("prof_t",
++                "CPU profile in the log", null, null, null,
++                "Perfil de CPU en el log");
++        put("prof_n",
++                "Logs where the CPU time goes every 10 s (costs about 1%).", null, null, null,
++                "Registra cada 10 s dónde se va el tiempo de CPU (cuesta ~1%).");
++        put("autop_t",
++                "Automatic GPU profile", null, null, null,
++                "Perfil de GPU automático");
++        put("autop_n",
++                "In heavy scenes (GPU over 40 ms a frame) captures a frame and logs the GPU time of every pass (up to 4 a session).", null, null, null,
++                "En escenas pesadas (GPU a más de 40 ms por frame) captura un frame y registra el tiempo de GPU de cada pase (hasta 4 por sesión).");
++        put("autoc_t",
++                "Automatic frame captures", null, null, null,
++                "Capturas de frames automáticas");
++        put("autoc_n",
++                "Saves a few frame captures (dsr_frame_*.bin) during play, for diagnostics.", null, null, null,
++                "Guarda algunas capturas de frames (dsr_frame_*.bin) durante el juego, para diagnóstico.");
++        put("skipsm_t",
++                "Skip small passes (pixels)", null, null, null,
++                "Omitir pases pequeños (píxeles)");
++        put("skipsm_n",
++                "Diagnostics: skips draws into targets up to this many pixels. Can break effects such as the auto exposure.", null, null, null,
++                "Diagnóstico: omite los dibujos en targets de hasta esa cantidad de píxeles. Puede romper efectos como la exposición automática.");
++        put("hole_t",
++                "Square-hole test", null, null, null,
++                "Prueba de huecos cuadrados");
++        put("hole_n",
++                "Diagnostic bits: 1 = effects without depth test, 2 = uncompressed depth, 128 = the CPU waits for the GPU every frame.", null, null, null,
++                "Bits de diagnóstico: 1 = efectos sin test de profundidad, 2 = profundidad sin comprimir, 128 = la CPU espera a la GPU en cada frame.");
++        put("hud_t",
++                "HUD out from under the controls", null, null, null,
++                "HUD fuera de los controles");
++        put("hud_n",
++                "Moves the game's HUD away from the touch controls: the item slots to the right of the stick, the souls counter to the top. Menus are left alone.", null, null, null,
++                "Aparta el HUD del juego de los controles táctiles: los huecos de objetos a la derecha del stick y el contador de almas arriba. Los menús no se tocan.");
++        put("menu_pad_hint",
++                "Swipe here to move the cursor", null, null, null,
++                "Desliza aquí para mover el cursor");
++
+         // ---- First launch
+         put("tip_t", "Settings menu", "Menu des paramètres", "Einstellungsmenü", "Menu impostazioni", "Menú de ajustes",
+                 "Menu de configurações", "Меню настроек", "設定メニュー", "설정 메뉴", "设置菜单", "設定選單");
+diff --git a/android/app/src/main/java/com/dsrnative/app/TouchControls.java b/android/app/src/main/java/com/dsrnative/app/TouchControls.java
+index 3bc0293..50445af 100644
+--- a/android/app/src/main/java/com/dsrnative/app/TouchControls.java
++++ b/android/app/src/main/java/com/dsrnative/app/TouchControls.java
+@@ -39,6 +39,11 @@ public final class TouchControls extends View implements InputManager.InputDevic
+             DOWN = 1 << 15;
+     /** Not a Switch button: the on-screen button that opens the Port's settings menu. */
+     static final int SETTINGS = 1 << 30;
++    /**
++     * Not a Switch button: the on-screen MENU button. It presses + (the game's menu) and swaps the controls for the
++     * menu mode: a big d-pad, A / B / X / Y, the shoulders for the tabs, and a swipe pad that moves the cursor.
++     */
++    static final int MENUMODE = 1 << 29;
+     /**
+      * Mobile style: the heavy attack waits this long for a swipe up (two hands) before it is pressed and held; a
+      * tap released sooner is pressed when the finger lifts.
+@@ -49,6 +54,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
+ 
+     static native void nativeState(int buttons, float lx, float ly, float rx, float ry);
+     static native void nativeVisible(boolean visible);
++    /** The game's HUD must stay between these x (in its 1280-wide layout): the stick is left of `left`, the buttons right of `right`. */
++    static native void nativeHudSafe(float left, float right);
+ 
+     private static TouchControls sView;
+     /** settings.txt touch_camera_recenter: a thumb resting on the camera stick brings it back to the centre. */
+@@ -57,10 +64,27 @@ public final class TouchControls extends View implements InputManager.InputDevic
+     private static volatile Map<String, float[]> sLayout = new HashMap<>();
+     /** Groups that can be moved, in settings.txt. */
+     static final String[] GROUPS = {"face", "dpad", "stick", "zl", "l", "zr", "r", "minus", "plus", "l3", "lock",
+-            "roll", "item", "act", "more", "cfg"};
++            "roll", "item", "act", "more", "cfg", "menu"};
+ 
+     /** settings.txt touch_style: "mobile" (default: big attack button, arc of actions, drawer) or "classic". */
+     static volatile boolean sMobile = true;
++    /** settings.txt hud_adapt: the game's HUD moves out from under the controls. */
++    static volatile boolean sHudAdapt = false;
++    /** settings.txt aspect_ratio ("16:9", "auto", "W:H"): where the game's picture sits in the window. */
++    static volatile String sAspect = "16:9";
++
++    static void setHudAdapt(boolean on) {
++        sHudAdapt = on;
++        final TouchControls v = sView;
++        if (v != null) v.post(v::relayout);
++        else nativeHudSafe(0f, 1280f);
++    }
++
++    static void setAspect(String a) {
++        sAspect = a == null || a.isEmpty() ? "16:9" : a;
++        final TouchControls v = sView;
++        if (v != null) v.post(v::relayout);
++    }
+ 
+     static void setStyle(String s) {
+         sMobile = !"classic".equals(s);
+@@ -206,8 +230,11 @@ public final class TouchControls extends View implements InputManager.InputDevic
+     private final Handler mHandler = new Handler(Looper.getMainLooper());
+     private boolean mShown = true;
+ 
+-    private static final int K_BUTTON = 0, K_STICK = 1, K_RSTICK = 2, K_NONE = 3, K_ITEM = 4, K_GUARD = 5, K_HEAVY = 6;
++    private static final int K_BUTTON = 0, K_STICK = 1, K_RSTICK = 2, K_NONE = 3, K_ITEM = 4, K_GUARD = 5, K_HEAVY = 6,
++            K_MENUPAD = 7;
+     private boolean mMore;  // mobile style: the drawer with the secondary buttons is open
++    /** Menu mode (the MENU button): the controls made for the game's menus (equipment, inventory, title). */
++    private boolean mMenuMode;
+     private final float[] mStartX = new float[16], mStartY = new float[16];
+     private final boolean[] mSwiped = new boolean[16];
+     // Holds: per finger, a timer that fires after a press (guard/parry -> block, heavy attack -> pressed and held).
+@@ -326,6 +353,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
+         mButtons.add(new Button("LOCK", R3, true, "lock"));
+         mButtons.add(new Button("\u2022\u2022\u2022", 0, true, "more"));
+         mButtons.add(new Button("CFG", SETTINGS, true, "cfg"));
++        mButtons.add(new Button("MENU", MENUMODE, true, "menu"));
+         mIcon.setStyle(Paint.Style.STROKE);
+         mIcon.setStrokeCap(Paint.Cap.ROUND);
+         mIcon.setStrokeJoin(Paint.Join.ROUND);
+@@ -398,6 +426,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
+         mShown = shown;
+         releaseAll();
+         nativeVisible(shown);
++        updateHudSafe();
+         invalidate();
+     }
+ 
+@@ -511,6 +540,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
+         circ(R3, "lock", w - 1.0f * u, h - 7.5f * u, 1.1f * u);    // lock on
+         circ(0, "more", w - 1.0f * u, 1.0f * u, 0.9f * u);
+         circ(SETTINGS, "cfg", w - 2.4f * u, 1.0f * u, 0.9f * u);   // the Port's settings menu
++        circ(MENUMODE, "menu", w - 3.8f * u, 1.0f * u, 0.9f * u);  // the game's menus: the menu mode
+         circ(X, "face", w - 2.4f * u, 3.0f * u, 1.1f * u);          // two hands (not shown: swipe up on HVY)
+         float[] p = at("zl", w - 4.3f * u, 1.0f * u);
+         place(ZL, p[0], p[1], 1.9f * u * sz("zl"), 1.0f * u * sz("zl"));  // parry (not shown: the guard button taps it)
+@@ -525,8 +555,48 @@ public final class TouchControls extends View implements InputManager.InputDevic
+         place(RIGHT, p[0] + ds, p[1], db, db);
+     }
+ 
++    /**
++     * Menu mode: the game's menus (equipment, inventory, title) want a d-pad, A / B and the shoulder buttons, not combat
++     * actions. Big d-pad under the left thumb (holding it scrolls: the game repeats it), A / B / X / Y in the Switch
++     * layout under the right one, L / ZL and R / ZR for the tabs and pages, - / + at the top, and the rest of the
++     * screen is a swipe pad (a drag moves the cursor a step per distance).
++     */
++    private void layoutMenu(int w, int h, float u) {
++        final float dx = 3.3f * u, dy = h - 3.6f * u, d = 1.75f * u, s = 1.6f * u;
++        place(UP, dx, dy - d, s, s);
++        place(DOWN, dx, dy + d, s, s);
++        place(LEFT, dx - d, dy, s, s);
++        place(RIGHT, dx + d, dy, s, s);
++        final float fx = w - 3.4f * u, fy = h - 3.4f * u, fd = 1.8f * u, fs = 1.7f * u;
++        place(A, fx + fd, fy, fs, fs);
++        place(B, fx, fy + fd, fs, fs);
++        place(X, fx, fy - fd, fs, fs);
++        place(Y, fx - fd, fy, fs, fs);
++        place(ZL, 1.9f * u, 1.1f * u, 2.6f * u, 1.2f * u);
++        place(L, 1.9f * u, 2.6f * u, 2.6f * u, 1.2f * u);
++        place(ZR, w - 5.2f * u, 2.6f * u, 2.6f * u, 1.2f * u);
++        place(R, w - 2.1f * u, 2.6f * u, 2.6f * u, 1.2f * u);
++        place(MINUS, w / 2f - 1.3f * u, 0.9f * u, 1.0f * u, 1.0f * u);
++        place(PLUS, w / 2f + 1.3f * u, 0.9f * u, 1.0f * u, 1.0f * u);
++        place(SETTINGS, w - 2.4f * u, 1.0f * u, 0.9f * u, 0.9f * u);
++        place(MENUMODE, w - 3.8f * u, 1.0f * u, 0.9f * u, 0.9f * u);
++        // Hidden in this mode, kept somewhere on screen.
++        place(L3, 4.7f * u, h - 0.9f * u, u, u);
++        place(R3, w - 5.6f * u, h - 1.2f * u, u, u);
++        place(0, w - 1.0f * u, 1.0f * u, 0.9f * u, 0.9f * u);
++    }
++
+     /** Mobile style hides the drawer's buttons until it is open (the editor shows everything). */
+     private boolean vis(Button b) {
++        if (mMenuMode && !mEditing) {
++            switch (b.bit) {
++                case A: case B: case X: case Y: case L: case R: case ZL: case ZR: case PLUS: case MINUS:
++                case UP: case DOWN: case LEFT: case RIGHT: case SETTINGS: case MENUMODE:
++                    return true;
++                default:
++                    return false;
++            }
++        }
+         if (b.bit == 0) return sMobile;
+         if (b.bit == SETTINGS) return true;
+         if (sMobile && (b.bit == X || b.bit == ZL)) return false;  // two hands / parry: gestures of other buttons
+@@ -540,7 +610,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
+     }
+ 
+     private String labelOf(Button b) {
+-        if (!sMobile) return b.label;
++        if (b.bit == MENUMODE) return mMenuMode ? "\u2715" : "MENU";
++        if (!sMobile || mMenuMode) return b.label;
+         switch (b.bit) {
+             case R: return "ATK";
+             case ZR: return "HVY";
+@@ -573,7 +644,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
+         mH = h;
+         float[] p;
+         setClassicShapes(!sMobile);
+-        if (sMobile) layoutMobile(w, h, u);
++        if (mMenuMode && !mEditing) layoutMenu(w, h, u);
++        else if (sMobile) layoutMobile(w, h, u);
+         else {
+         // Face buttons, Switch layout (X top, A right, B bottom, Y left).
+         float[] f = at("face", w - 3.0f * u, h - 3.0f * u);
+@@ -610,6 +682,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
+         place(L3, p[0], p[1], 1.0f * u * sz("l3"), 1.0f * u * sz("l3"));
+         p = at("cfg", w / 2f, 2.4f * u);
+         place(SETTINGS, p[0], p[1], 1.0f * u * sz("cfg"), 1.0f * u * sz("cfg"));
++        p = at("menu", w / 2f + 1.6f * u, 2.4f * u);
++        place(MENUMODE, p[0], p[1], 1.0f * u * sz("menu"), 1.0f * u * sz("menu"));
+         }
+         // Stick: resting spot, and the area where a finger grabs it.
+         mStickRadius = 1.6f * u * sz("stick");
+@@ -628,6 +702,40 @@ public final class TouchControls extends View implements InputManager.InputDevic
+         final float sb = 1.0f * u, sy = ty + bh / 2 + 0.35f * u + sb / 2, sx = 2.6f * u;
+         mSizeBtn[0].set(w / 2f - sx - sb / 2, sy - sb / 2, w / 2f - sx + sb / 2, sy + sb / 2);
+         mSizeBtn[1].set(w / 2f + sx - sb / 2, sy - sb / 2, w / 2f + sx + sb / 2, sy + sb / 2);
++        updateHudSafe();
++    }
++
++    /**
++     * hud_adapt: tells the game's renderer where the controls are, in the HUD's own 1280-wide layout (the HUD sits in a
++     * centred 16:9 box of the game's picture): the stick's right edge, and the left edge of the buttons around the
++     * bottom right. Nothing to avoid (0, 1280) when the setting is off, the controls are hidden, or a menu is up.
++     */
++    private void updateHudSafe() {
++        float left = 0f, right = 1280f;
++        if (sHudAdapt && mShown && !mMenuMode && !mEditing && mW > 0 && mH > 0) {
++            float aspect = 16f / 9f;
++            final String a = sAspect;
++            if ("auto".equals(a)) {
++                aspect = mW / mH;
++            } else if (a != null && a.indexOf(':') > 0) {
++                try {
++                    final String[] wh = a.split(":");
++                    final float w = Float.parseFloat(wh[0]), h = Float.parseFloat(wh[1]);
++                    if (w > 0 && h > 0) aspect = w / h;
++                } catch (NumberFormatException e) {
++                    aspect = 16f / 9f;
++                }
++            }
++            final float picW = Math.min(mW, mH * aspect), boxW = Math.min(picW, mH * 16f / 9f);
++            final float boxLeft = (mW - picW) / 2f + (picW - boxW) / 2f, k = 1280f / boxW;
++            left = (mStickBaseX + mStickRadius - boxLeft) * k;
++            float minX = mW;
++            for (Button b : mButtons)
++                if (b.bit != 0 && b.bit != SETTINGS && b.bit != MENUMODE && vis(b) && b.cy > 0.35f * mH && b.cx > 0.5f * mW)
++                    minX = Math.min(minX, b.cx - b.w / 2f);
++            right = (minX - boxLeft) * k;
++        }
++        nativeHudSafe(left, right);
+     }
+ 
+     // ---- layout editor --------------------------------------------------------------------------------------
+@@ -667,6 +775,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
+     private void startEdit(boolean temp, Runnable done) {
+         mEditTemp = temp;
+         mEditDone = done;
++        mMenuMode = false;
+         releaseAll();
+         mEditing = true;
+         mSavedShown = mShown;
+@@ -943,7 +1052,14 @@ public final class TouchControls extends View implements InputManager.InputDevic
+             mKind[id] = K_NONE;
+             releaseAll();
+             SettingsMenu.show(mActivity);
+-        } else if (b != null && sMobile && b.bit == L) {  // guard: a tap is the parry, holding blocks
++        } else if (b != null && b.bit == MENUMODE) {  // the game's menus: swap the controls, and open the menu
++            mKind[id] = K_NONE;
++            releaseAll();
++            mMenuMode = !mMenuMode;
++            mMore = false;
++            relayout();
++            if (mMenuMode) pulse(find(PLUS));  // + opens the game's menu (leaving the mode sends nothing)
++        } else if (b != null && sMobile && !mMenuMode && b.bit == L) {  // guard: a tap is the parry, holding blocks
+             mKind[id] = K_GUARD;
+             mOn[id] = b;
+             mGuarding[id] = false;
+@@ -958,13 +1074,13 @@ public final class TouchControls extends View implements InputManager.InputDevic
+             };
+             mHoldRun[id] = r;
+             mHandler.postDelayed(r, GUARD_HOLD_MS);
+-        } else if (b != null && sMobile && b.bit == Y) {  // item: tap uses it, a swipe changes the slot
++        } else if (b != null && sMobile && !mMenuMode && b.bit == Y) {  // item: tap uses it, a swipe changes the slot
+             mKind[id] = K_ITEM;
+             mOn[id] = b;
+             mStartX[id] = x;
+             mStartY[id] = y;
+             mSwiped[id] = false;
+-        } else if (b != null && sMobile && b.bit == ZR) {
++        } else if (b != null && sMobile && !mMenuMode && b.bit == ZR) {
+             // heavy attack: a swipe up grabs the weapon with two hands; otherwise it is the heavy attack (a tap is
+             // pressed when the finger lifts, a finger that stays is pressed and held after HEAVY_COMMIT_MS)
+             mKind[id] = K_HEAVY;
+@@ -988,6 +1104,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
+             mKind[id] = K_BUTTON;
+             mOn[id] = b;
+             b.pressCount++;
++        } else if (mMenuMode) {  // the rest of the screen: a swipe pad for the cursor
++            mKind[id] = K_MENUPAD;
++            mStartX[id] = x;
++            mStartY[id] = y;
+         } else if (mStickPointer < 0 && onStick(x, y)) {
+             mKind[id] = K_STICK;
+             mStickPointer = id;
+@@ -1043,6 +1163,15 @@ public final class TouchControls extends View implements InputManager.InputDevic
+                 }
+                 break;
+             }
++            case K_MENUPAD: {  // a step of the d-pad per distance dragged, in the dominant direction
++                float dx = x - mStartX[id], dy = y - mStartY[id];
++                if (Math.max(Math.abs(dx), Math.abs(dy)) >= 0.9f * mU) {
++                    pulse(find(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? RIGHT : LEFT) : (dy > 0 ? DOWN : UP)));
++                    mStartX[id] = x;
++                    mStartY[id] = y;
++                }
++                break;
++            }
+             case K_STICK:
+                 mStickX = x;
+                 mStickY = y;
+@@ -1117,7 +1246,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
+ 
+     private static boolean hasSkin(Button b) {
+         switch (b.bit) {
+-            case R: case ZR: case L: case A: case B: case Y: case R3: case SETTINGS:
++            case R: case ZR: case L: case A: case B: case Y: case R3: case SETTINGS: case MENUMODE:
+                 return true;
+             default:
+                 return false;
+@@ -1128,12 +1257,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
+         c.drawLine(x1, y1, x2, y2, mIcon);
+     }
+ 
+-    private void sword(Canvas c, float x, float y, float s) {
+-        line(c, x - s, y + s, x + s, y - s);  // blade and handle
+-        final float px = x - 0.4f * s, py = y + 0.4f * s, d = 0.45f * s;
+-        line(c, px - d, py - d, px + d, py + d);  // cross guard
+-    }
+-
+     /** A small arrow head at (x, y) pointing along (dx, dy), for the swipe hints. */
+     private void chevron(Canvas c, float x, float y, float dx, float dy, float r) {
+         final float tx = x + dx * r, ty = y + dy * r, bx = x - dx * r, by = y - dy * r, px = -dy * r, py = dx * r;
+@@ -1151,81 +1274,60 @@ public final class TouchControls extends View implements InputManager.InputDevic
+         mText.setColor(oc);
+     }
+ 
++    private final Paint mSoul = new Paint(Paint.ANTI_ALIAS_FLAG);
++
++    /**
++     * A mobile-style button: its Dark Souls icon (SoulsIcons), a caption under it where the button has gestures, and
++     * the swipe hints (the chevrons) the item and heavy-attack buttons have.
++     */
+     private void drawSkin(Canvas c, Button b, boolean on) {
+-        final float x = b.cx, y = b.cy, s = b.w * 0.24f, cap = Math.max(8f, b.w * 0.115f);
+-        mIcon.setColor(on ? 0xFF000000 : 0xFFF2E3B3);
++        final float x = b.cx, y = b.cy, cap = Math.max(8f, b.w * 0.115f);
++        mIcon.setColor(on ? 0xFF000000 : 0xFFF2E3B3);  // chevrons and captions
+         mIcon.setStyle(Paint.Style.STROKE);
+         mIcon.setStrokeWidth(Math.max(2f, b.w * 0.06f));
++        final boolean captioned = b.bit == ZR || b.bit == L || b.bit == A;
++        final float size = b.w * (captioned ? 0.60f : 0.70f), iy = captioned ? y - b.w * 0.07f : y;
+         switch (b.bit) {
+-            case R:  // attack: sword
+-                sword(c, x, y, s * 1.2f);
++            case R:  // attack
++                SoulsIcons.draw(c, "attack", x, y, size * 1.12f, on, mSoul);
+                 break;
+-            case ZR:  // heavy attack: thick sword; swipe up = two hands
+-                mIcon.setStrokeWidth(Math.max(3f, b.w * 0.09f));
+-                sword(c, x, y - s * 0.2f, s);
++            case ZR:  // heavy attack; swipe up = two hands
++                SoulsIcons.draw(c, "heavy", x, iy, size * 1.08f, on, mSoul);
+                 caption(c, "2H", x, y + b.w * 0.34f, cap, on);
+                 mIcon.setAlpha(150);
+                 mIcon.setStrokeWidth(Math.max(2f, b.w * 0.04f));
+                 chevron(c, x, y - b.w * 0.38f, 0f, -1f, b.w * 0.055f);
+                 break;
+-            case L: {  // guard: shield; tap = parry, hold = block
+-                mPath.reset();
+-                mPath.moveTo(x - 0.8f * s, y - 0.9f * s);
+-                mPath.lineTo(x + 0.8f * s, y - 0.9f * s);
+-                mPath.lineTo(x + 0.8f * s, y + 0.05f * s);
+-                mPath.quadTo(x + 0.8f * s, y + 0.65f * s, x, y + 0.95f * s);
+-                mPath.quadTo(x - 0.8f * s, y + 0.65f * s, x - 0.8f * s, y + 0.05f * s);
+-                mPath.close();
+-                c.drawPath(mPath, mIcon);
+-                line(c, x, y - 0.9f * s, x, y + 0.95f * s);
++            case L:  // guard; tap = parry, hold = block
++                SoulsIcons.draw(c, "guard", x, iy, size, on, mSoul);
+                 caption(c, "TAP/HOLD", x, y + b.w * 0.36f, cap, on);
+                 break;
+-            }
+-            case A:  // dodge: double chevron; tap = roll, hold = run
+-                for (int k = 0; k < 2; k++) {
+-                    final float ox = x + (k - 0.5f) * 0.85f * s;
+-                    line(c, ox - 0.45f * s, y - 0.8f * s, ox + 0.35f * s, y);
+-                    line(c, ox + 0.35f * s, y, ox - 0.45f * s, y + 0.8f * s);
+-                }
++            case A:  // dodge; tap = roll, hold = run
++                SoulsIcons.draw(c, "dodge", x, iy, size * 1.05f, on, mSoul);
+                 caption(c, "ROLL/RUN", x, y + b.w * 0.36f, cap, on);
+                 break;
+-            case B: {  // use / interact: open hand
+-                mRect.set(x - 0.6f * s, y - 0.05f * s, x + 0.6f * s, y + 0.95f * s);
+-                c.drawRoundRect(mRect, 0.3f * s, 0.3f * s, mIcon);
+-                for (int k = 0; k < 4; k++) {
+-                    final float fx = x + (k - 1.5f) * 0.4f * s;
+-                    line(c, fx, y - 0.05f * s, fx, y - (k == 1 || k == 2 ? 1.05f : 0.85f) * s);
+-                }
++            case B:  // use / interact
++                SoulsIcons.draw(c, "use", x, y, size, on, mSoul);
+                 break;
+-            }
+-            case Y: {  // item: flask; tap = use, swipes = d-pad (up spell, down item, right weapon, left shield)
+-                line(c, x - 0.28f * s, y - 0.95f * s, x - 0.28f * s, y - 0.25f * s);
+-                line(c, x + 0.28f * s, y - 0.95f * s, x + 0.28f * s, y - 0.25f * s);
+-                line(c, x - 0.45f * s, y - 0.95f * s, x + 0.45f * s, y - 0.95f * s);
+-                c.drawCircle(x, y + 0.35f * s, 0.7f * s, mIcon);
++            case Y: {  // item: tap = use, swipes = d-pad (up spell, down item, right weapon, left shield)
++                SoulsIcons.draw(c, "item", x, y, size * 0.92f, on, mSoul);
+                 mIcon.setAlpha(150);
+                 mIcon.setStrokeWidth(Math.max(2f, b.w * 0.04f));
+-                final float g = b.w * 0.38f, r = b.w * 0.055f;
++                final float g = b.w * 0.40f, r = b.w * 0.055f;
+                 chevron(c, x - g, y, -1f, 0f, r);
+                 chevron(c, x + g, y, 1f, 0f, r);
+                 chevron(c, x, y - g, 0f, -1f, r);
+                 chevron(c, x, y + g, 0f, 1f, r);
+                 break;
+             }
+-            case R3:  // lock on: crosshair
+-                c.drawCircle(x, y, 0.55f * s, mIcon);
+-                line(c, x - 1.15f * s, y, x - 0.8f * s, y);
+-                line(c, x + 0.8f * s, y, x + 1.15f * s, y);
+-                line(c, x, y - 1.15f * s, x, y - 0.8f * s);
+-                line(c, x, y + 0.8f * s, x, y + 1.15f * s);
++            case R3:  // lock on
++                SoulsIcons.draw(c, "lock", x, y, size * 0.95f, on, mSoul);
+                 break;
+-            case SETTINGS:  // the Port's settings: gear
+-                c.drawCircle(x, y, 0.5f * s, mIcon);
+-                for (int k = 0; k < 8; k++) {
+-                    final double a = Math.PI * k / 4.0;
+-                    final float cs = (float) Math.cos(a), sn = (float) Math.sin(a);
+-                    line(c, x + cs * 0.8f * s, y + sn * 0.8f * s, x + cs * 1.1f * s, y + sn * 1.1f * s);
+-                }
++            case SETTINGS:  // the Port's settings
++                SoulsIcons.draw(c, "cfg", x, y, size * 0.95f, on, mSoul);
++                break;
++            case MENUMODE:  // the game's menus
++                SoulsIcons.draw(c, "menu", x, y, size * 1.0f, on, mSoul);
+                 break;
+             default:
+                 break;
+@@ -1238,8 +1340,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
+     protected void onDraw(Canvas c) {
+         if (!mShown) return;
+         if (mEditing) c.drawColor(0x50000000);
+-        // Stick (the knob stays inside the ring).
++        // Stick (the knob stays inside the ring); the menu mode has none (a swipe pad instead).
+         final float bx = mStickBaseX, by = mStickBaseY;
++        if (!mMenuMode || mEditing) {
+         mFill.setColor(mEditing && ("stick".equals(mDragGroup) || "stick".equals(mSelGroup)) ? 0xA0C9A55C : 0x40000000);
+         c.drawCircle(bx, by, mStickRadius, mFill);
+         c.drawCircle(bx, by, mStickRadius, mStroke);
+@@ -1271,11 +1374,18 @@ public final class TouchControls extends View implements InputManager.InputDevic
+             mFill.setColor((a << 24) | 0xFFFFFF);
+             c.drawCircle(mRBaseX + dx, mRBaseY + dy, mRRadius * 0.45f, mFill);
+         }
++        } else {
++            mText.setColor(0x66FFFFFF);
++            final float size = mText.getTextSize();
++            mText.setTextSize(size * 0.8f);
++            c.drawText(Strings.t("menu_pad_hint"), mW / 2f, mH * 0.58f, mText);
++            mText.setTextSize(size);
++        }
+         // Buttons.
+         for (Button b : mButtons) {
+             if (!vis(b)) continue;
+             boolean on = b.pressCount > 0 || (b.bit == 0 && mMore);
+-            final boolean skin = sMobile && hasSkin(b);
++            final boolean skin = sMobile && hasSkin(b) && (!mMenuMode || b.bit == SETTINGS);
+             mFill.setColor(mEditing && (b.group.equals(mDragGroup) || b.group.equals(mSelGroup)) ? 0xC0C9A55C
+                     : on ? 0x90FFFFFF : 0x50000000);
+             if (skin) mStroke.setColor(0xFFC9A55C);  // skin: gold ring, icon inside
+diff --git a/src/common/platform.cpp b/src/common/platform.cpp
+index 124e278..b5f2205 100644
+--- a/src/common/platform.cpp
++++ b/src/common/platform.cpp
+@@ -300,6 +300,14 @@ double WaitWhilePaused(int grace_ms) {
+     g_pause_cv.wait(lk, [] { return !g_paused.load(); });
+     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+ }
++namespace {
++std::atomic<RestartAppFn> g_restart{nullptr};
++}  // namespace
++void SetRestartApp(RestartAppFn fn) { g_restart.store(fn); }
++bool RestartApp(const char* reason) {
++    RestartAppFn fn = g_restart.load();
++    return fn && fn(reason);
++}
+ void SetCreateUserFile(CreateUserFileFn fn) { g_create.store(fn); }
+ int CreateUserFile(const char* name, const char* mime_type) {
+     CreateUserFileFn fn = g_create.load();
+diff --git a/src/common/platform.h b/src/common/platform.h
+index 0c55305..a92f191 100644
+--- a/src/common/platform.h
++++ b/src/common/platform.h
+@@ -13,6 +13,12 @@ using CreateUserFileFn = int (*)(const char* name, const char* mime_type);
+ void SetCreateUserFile(CreateUserFileFn fn);
+ int CreateUserFile(const char* name, const char* mime_type);
+ 
++// Relaunches the whole app (new process: the native runtime and the GPU driver start clean). Used when the GPU hangs
++// and the game cannot go on. Asynchronous; false if the platform cannot (then nothing happens).
++using RestartAppFn = bool (*)(const char* reason);
++void SetRestartApp(RestartAppFn fn);
++bool RestartApp(const char* reason);
++
+ // Asks the player for a line of text (the game's software keyboard). Asynchronous: the result is
+ // delivered with DeliverText and collected with TakeText. Returns false if no text input is available.
+ using RequestTextFn = bool (*)(const char* title, const std::u16string& initial, int max_length);
+diff --git a/src/hle/nvn/vk_backend.cpp b/src/hle/nvn/vk_backend.cpp
+index 83f2ce1..fef202b 100644
+--- a/src/hle/nvn/vk_backend.cpp
++++ b/src/hle/nvn/vk_backend.cpp
+@@ -1518,7 +1518,8 @@ private:
+         mip_skip_ = dsr::GetRuntime().config.texture_mip_skip > 0;
+         if (mip_skip_) LOGI(kTag, "texture_mip_skip: big BC textures are loaded without their most detailed level");
+         if (const int rw = dsr::GetRuntime().config.render_width, rh = dsr::GetRuntime().config.render_height;
+-            (rw != 1280 || rh != 720) && rw > 0 && rh > 0 && dsr::GetRuntime().config.hud_box) {
++            (rw != 1280 || rh != 720 || dsr::GetRuntime().config.hud_adapt) && rw > 0 && rh > 0 &&
++            (dsr::GetRuntime().config.hud_box || dsr::GetRuntime().config.hud_adapt)) {
+             // The largest 16:9 box in the frame (the whole frame at 16:9, e.g. with a render scale).
+             hud_box_w_ = std::min(rw, rh * 16 / 9);
+             hud_box_h_ = std::min(rh, hud_box_w_ * 9 / 16);
+@@ -3173,6 +3174,7 @@ private:
+         if (r != VK_SUCCESS) {
+             static std::atomic<bool> logged{false};
+             if (!logged.exchange(true)) LOGW(kTag, "vkQueueSubmit failed: %d%s", r, r == VK_ERROR_DEVICE_LOST ? " (device lost: the GPU hung)" : "");
++            if (r == VK_ERROR_DEVICE_LOST) GpuLost("vkQueueSubmit: device lost");
+             vkQueueSubmit(queue_, 0, nullptr, sl.fence);  // the render thread waits on this fence
+         }
+         sl.submits_done.fetch_add(1, std::memory_order_release);
+@@ -3251,6 +3253,35 @@ private:
+                 vkGetFenceStatus(device_, sl.fence) == VK_SUCCESS)
+                 DeliverReadbacks(sl);
+     }
++    // A hung GPU (the Mali system driver after new areas load): nothing the game does afterwards can work (every frame
++    // waits 10 s for a dead queue), so the app restarts itself, once, unless it already did so a minute ago.
++    int fence_timeouts_ = 0;
++    std::atomic<bool> gpu_lost_{false};
++    void GpuLost(const char* why) {
++        if (gpu_lost_.exchange(true)) return;
++        LOGW(kTag, "GPU lost (%s)", why);
++        const dsr::RuntimeConfig& c = dsr::GetRuntime().config;
++        if (!c.gpu_hang_restart || dsr::platform::IsPaused()) return;
++        const std::string stamp = c.cache_dir.empty() ? std::string() : c.cache_dir + "/gpu_restart.stamp";
++        const long long now = std::chrono::duration_cast<std::chrono::seconds>(
++                                  std::chrono::system_clock::now().time_since_epoch()).count();
++        if (!stamp.empty()) {
++            if (FILE* f = fopen(stamp.c_str(), "r")) {
++                long long last = 0;
++                if (fscanf(f, "%lld", &last) != 1) last = 0;
++                fclose(f);
++                if (now - last < 60) {
++                    LOGW(kTag, "the app restarted for a hung GPU %lld s ago: not restarting again", now - last);
++                    return;
++                }
++            }
++            if (FILE* f = fopen(stamp.c_str(), "w")) {
++                fprintf(f, "%lld\n", now);
++                fclose(f);
++            }
++        }
++        dsr::platform::RestartApp(why);
++    }
+     void NextSlot() {
+         const int n = (slot_ + 1) % kSlots;
+         Slot& sl = slots_[n];
+@@ -3258,8 +3289,13 @@ private:
+             WaitSubmitted(sl);
+             MsTimer wait_timer(wait_ms_);
+             VkResult r = vkWaitForFences(device_, 1, &sl.fence, VK_TRUE, 5000000000ull);
+-            if (r != VK_SUCCESS)
++            if (r != VK_SUCCESS) {
+                 LogOnce("fence", "GPU did not finish within 5 s (%d): the driver hung or lost the device", r);
++                // One timeout can be a very long frame; two in a row, or a lost device, is a hung GPU.
++                if (r == VK_ERROR_DEVICE_LOST || ++fence_timeouts_ >= 2) GpuLost("the GPU did not answer");
++            } else {
++                fence_timeouts_ = 0;
++            }
+             DeliverReadbacks(sl);
+             CollectGpuTime(sl);
+             vkResetFences(device_, 1, &sl.fence);
+@@ -4934,9 +4970,12 @@ private:
+             const int fh = int(extent.height);
+             const float sx = float(hud_box_w_) / float(extent.width), sy = float(hud_box_h_) / float(fh);
+             const float x0 = float((int(extent.width) - hud_box_w_) / 2), y0 = float((fh - hud_box_h_) / 2);
+-            d.dyn.vp.x = x0 + d.dyn.vp.x * sx;
++            float adx = 0, ady = 0;
++            HudAdaptShift(&adx, &ady);  // layout units
++            const float pdx = adx * float(hud_box_w_) / 1280.0f, pdy = ady * float(hud_box_h_) / 720.0f;  // pixels
++            d.dyn.vp.x = x0 + pdx + d.dyn.vp.x * sx;
+             d.dyn.vp.width *= sx;
+-            d.dyn.vp.y = y0 + d.dyn.vp.y * sy;
++            d.dyn.vp.y = y0 + pdy + d.dyn.vp.y * sy;
+             d.dyn.vp.height *= sy;
+             // Clip rectangles (menu text windows) are in the game's 1280x720 layout units, like the vertices; one
+             // covering the whole frame (0,0 and the frame size) is the default and becomes the whole box.
+@@ -4957,7 +4996,9 @@ private:
+                 r = std::min(r, x0 + right * kx);
+                 b = std::min(b, y0 + bottom * ky);
+             }
+-            const int il = int(std::floor(l)), it = int(std::floor(t)), ir = int(std::ceil(r)), ib = int(std::ceil(b));
++            l += pdx; r += pdx; t += pdy; b += pdy;  // a moved HUD takes its clip rectangle with it
++            const int il = std::max(0, int(std::floor(l))), it = std::max(0, int(std::floor(t)));
++            const int ir = std::min(int(extent.width), int(std::ceil(r))), ib = std::min(fh, int(std::ceil(b)));
+             sc.offset = {il, it};
+             sc.extent = {uint32_t(std::max(0, ir - il)), uint32_t(std::max(0, ib - it))};
+             hud_draws_boxed_++;
+@@ -6460,6 +6501,31 @@ private:
+     int postfx_logged_ = 0;
+     uint64_t postfx_dropped_ = 0;  // settings no_dof / no_bloom
+     // HUD box for other aspect ratios (see Draw): size, 0 = off.
++    // hud_adapt: the HUD out from under the touch controls. The item slots (bottom left) move right until they clear
++    // the stick; the souls counter (bottom right) moves to the top, beside the top-right buttons, when the buttons
++    // would cover it. Menus are left alone (a menu dims the whole frame for several frames running).
++    bool hud_full_this_list_ = false, hud_menu_ = false;
++    int hud_menu_run_ = 0, hud_free_run_ = 0;
++    uint64_t hud_seen_list_ = ~0ull;
++    void HudAdaptShift(float* dx, float* dy) {
++        *dx = *dy = 0;
++        if (!dsr::GetRuntime().config.hud_adapt || !hud_b_ok_) return;
++        if (hud_seen_list_ != list_counter_) {  // a new list: was the last one a menu / fade?
++            if (hud_full_this_list_) { hud_menu_run_++; hud_free_run_ = 0; if (hud_menu_run_ >= 3) hud_menu_ = true; }
++            else { hud_free_run_++; hud_menu_run_ = 0; if (hud_free_run_ >= 6) hud_menu_ = false; }
++            hud_full_this_list_ = false;
++            hud_seen_list_ = list_counter_;
++        }
++        if (hud_menu_) return;
++        const float left = dsr::HudSafeLeft(), right = dsr::HudSafeRight();
++        const float cx = (hud_b_[0] + hud_b_[1]) * 0.5f, cy = (hud_b_[2] + hud_b_[3]) * 0.5f, margin = 24.0f;
++        if (cx < 560.0f && cy > 380.0f && left > 0.0f) {  // item slots, their name and count
++            *dx = std::min(std::max(left + margin - 90.0f, 0.0f), 380.0f);
++        } else if (cx > 960.0f && cy > 600.0f && right < 1190.0f + margin) {  // souls counter
++            *dx = -180.0f;
++            *dy = -580.0f;
++        }
++    }
+     // Whether a draw on the final frame is one of the game's 2D HUD / menu draws to keep in a 16:9 box: its vertex
+     // shader's c3 is the 2D projection for a 1280x720 layout (x * 2/1280 - 1, y * -2/720 + 1), and its vertices do
+     // not cover the whole 1280x720 screen (full-screen fades and dimming are left to fill the frame).
+@@ -6527,7 +6593,10 @@ private:
+     // Whether a draw on the final frame is one of the game's 2D HUD / menu draws to keep in a 16:9 box: its vertex
+     // shader's c3 is the 2D projection for a 1280x720 layout (x * 2/1280 - 1, y * -2/720 + 1), it blends, and its
+     // vertices do not cover the whole 1280x720 screen (full-screen fades and dimming are left to fill the frame).
++    float hud_b_[4] = {0, 0, 0, 0};  // bounds of the draw HudBoxed just looked at (layout units)
++    bool hud_b_ok_ = false;
+     bool HudBoxed(const DrawParams& p, const VertexInput& vin) {
++        hud_b_ok_ = false;
+         float sx, sy;
+         if (!Projection2D(&sx, &sy) || std::fabs(sx - 2.0f / 1280.0f) > 1e-6f || std::fabs(sy + 2.0f / 720.0f) > 1e-6f)
+             return false;
+@@ -6535,7 +6604,10 @@ private:
+         if (!(st_.color.blend_enable & 1)) return false;
+         float x0, x1, y0, y1;
+         if (!DrawBounds(p, vin, &x0, &x1, &y0, &y1)) return true;
++        hud_b_[0] = x0; hud_b_[1] = x1; hud_b_[2] = y0; hud_b_[3] = y1;
++        hud_b_ok_ = true;
+         const bool full = x0 <= 2.0f && x1 >= 1278.0f && y0 <= 2.0f && y1 >= 718.0f;
++        if (full) hud_full_this_list_ = true;
+         const uint64_t hash = st_.program[0]->hash;
+         if (hud_box_logged_.insert(hash * 2 + (full ? 1 : 0)).second)
+             LOGI(kTag, "aspect ratio: HUD vertex shader %016llx (%s): %.0f..%.0f x %.0f..%.0f", (unsigned long long)hash,
+diff --git a/src/platform/android/android_main.cpp b/src/platform/android/android_main.cpp
+index fbebeba..0dc5bb5 100644
+--- a/src/platform/android/android_main.cpp
++++ b/src/platform/android/android_main.cpp
+@@ -242,6 +242,32 @@ int CreateUserFileImpl(const char* name, const char* mime_type) {
+ }
+ 
+ 
++
++// GameActivity.restartApp() from native code (any thread): the game's process is replaced by a new one.
++bool RestartAppImpl(const char* reason) {
++    android_app* app = g_app_for_files;
++    if (!app || !app->activity) return false;
++    JavaVM* vm = app->activity->vm;
++    JNIEnv* env = nullptr;
++    bool attached_here = false;
++    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK || !env) {
++        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return false;
++        attached_here = true;
++    }
++    bool ok = false;
++    std::string why;
++    do {
++        jclass cls = env->GetObjectClass(app->activity->clazz);
++        jmethodID m = env->GetMethodID(cls, "restartApp", "()V");
++        if (JniFailed(env, &why, "GameActivity.restartApp") || !m) break;
++        env->CallVoidMethod(app->activity->clazz, m);
++        ok = !JniFailed(env, &why, "restartApp call");
++    } while (false);
++    LOGI(kTag, "restarting the app (%s): %s", reason ? reason : "?", ok ? "requested" : why.c_str());
++    if (attached_here) vm->DetachCurrentThread();
++    return ok;
++}
++
+ // Keeps the logs folder to two sessions: before a new session's log is created, every session older than the newest
+ // one is deleted (a session = dsr_<date>_<time>.txt and its _logcat.txt), so after this run there are two. Only the
+ // files this app created can be deleted; any failure is ignored.
+@@ -332,6 +358,7 @@ void PruneOldLogs(android_app* app) {
+ 
+ void SetupLogFile(android_app* app) {
+     g_app_for_files = app;
++    dsr::platform::SetRestartApp(&RestartAppImpl);
+     PruneOldLogs(app);
+     dsr::platform::SetCreateUserFile(&CreateUserFileImpl);
+     dsr::platform::SetRequestText(&RequestTextImpl);
+@@ -543,6 +570,8 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
+             else if (!strcmp(key, "async_pipelines")) cfg->async_pipelines = v != 0;
+             else if (!strcmp(key, "auto_capture")) cfg->auto_capture = v != 0;
+             else if (!strcmp(key, "auto_profile")) cfg->auto_profile = v != 0;
++            else if (!strcmp(key, "gpu_hang_restart")) cfg->gpu_hang_restart = v != 0;
++            else if (!strcmp(key, "hud_adapt")) cfg->hud_adapt = v != 0;
+             else if (!strcmp(key, "present_queue")) cfg->present_queue = std::clamp(v, 0, 2);
+             else if (!strcmp(key, "bc_budget_ms")) cfg->bc_budget_ms = std::clamp(v, 0, 1000);
+             else if (!strcmp(key, "profile")) cfg->profile = v != 0;
+@@ -999,6 +1028,7 @@ void JNICALL TouchNativeState(JNIEnv*, jclass, jint buttons, jfloat lx, jfloat l
+     CheckCaptureCombo("touch");
+     dsr::input::SetTouch(uint64_t(uint32_t(buttons)), lx, ly, rx, g_touch.camera_invert ? -ry : ry);
+ }
++void JNICALL TouchNativeHudSafe(JNIEnv*, jclass, jfloat left, jfloat right) { dsr::SetHudSafe(left, right); }
+ void JNICALL TouchNativeVisible(JNIEnv*, jclass, jboolean visible) {
+     g_touch_visible = visible != JNI_FALSE;
+     if (!visible) {
+@@ -1040,8 +1070,9 @@ void StartTouchControls(android_app* app) {
+     const JNINativeMethod methods[] = {
+         {const_cast<char*>("nativeState"), const_cast<char*>("(IFFFF)V"), reinterpret_cast<void*>(&TouchNativeState)},
+         {const_cast<char*>("nativeVisible"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&TouchNativeVisible)},
++        {const_cast<char*>("nativeHudSafe"), const_cast<char*>("(FF)V"), reinterpret_cast<void*>(&TouchNativeHudSafe)},
+     };
+-    if (env->RegisterNatives(cls, methods, 2) != JNI_OK || env->ExceptionCheck()) {
++    if (env->RegisterNatives(cls, methods, 3) != JNI_OK || env->ExceptionCheck()) {
+         env->ExceptionClear();
+         LOGW(kTag, "touch controls: could not register natives");
+         return;
+diff --git a/src/runtime/hooks.cpp b/src/runtime/hooks.cpp
+index 515b3b0..ecf9ef4 100644
+--- a/src/runtime/hooks.cpp
++++ b/src/runtime/hooks.cpp
+@@ -377,6 +377,15 @@ void ReportGpuFrameTime(double ms) {
+     g_gpu_frame_ms.store(prev > 0.0f ? prev + 0.1f * (float(ms) - prev) : float(ms), std::memory_order_relaxed);
+ }
+ float GpuFrameMsNow() { return g_gpu_frame_ms.load(std::memory_order_relaxed); }
++namespace {
++std::atomic<float> g_hud_safe_left{0.0f}, g_hud_safe_right{1280.0f};
++}  // namespace
++void SetHudSafe(float left, float right) {
++    g_hud_safe_left.store(left, std::memory_order_relaxed);
++    g_hud_safe_right.store(right, std::memory_order_relaxed);
++}
++float HudSafeLeft() { return g_hud_safe_left.load(std::memory_order_relaxed); }
++float HudSafeRight() { return g_hud_safe_right.load(std::memory_order_relaxed); }
+ void SetMoviePlaying(bool playing) {
+     playing ? ++g_movies : --g_movies;
+     LOGI("hooks", "movie %s: frame rate %d fps", playing ? "started" : "ended", FrameRateNow());
+diff --git a/src/runtime/runtime.h b/src/runtime/runtime.h
+index 0c930b9..51b80bf 100644
+--- a/src/runtime/runtime.h
++++ b/src/runtime/runtime.h
+@@ -30,6 +30,12 @@ struct RuntimeConfig {
+     // diagnostics: when the GPU needs over 40 ms per frame, record a GPU capture (the log gets the GPU ms of every
+     // pass and what each draws), at most 4 a session, 40 s apart
+     bool auto_profile = true;
++    // gpu_hang_restart = 1: when the GPU hangs (the driver stops answering, device lost) the app restarts itself
++    // instead of staying frozen (the Mali system driver does this a while after new areas load).
++    bool gpu_hang_restart = true;
++    // hud_adapt = 1: the game's HUD moves out from under the touch controls (the item slots to the right of the stick,
++    // the souls counter to the top, away from the buttons). The controls report their edges (SetHudSafe).
++    bool hud_adapt = false;
+     // Frames the game may run ahead of the GPU at a present: 1 or 2; 0 = automatic (1 up to 20 fps, else 2). Fewer
+     // frames ahead = what is on screen is closer to what the game is doing (hits seen late at low frame rates).
+     int present_queue = 0;
+@@ -138,6 +144,11 @@ int FrameRateNow();  // the rate the frame limiter paces to now (the cap, or the
+ // dynamic frame rate (fps = auto) weighs against the frame period.
+ void ReportGpuFrameTime(double ms);
+ float GpuFrameMsNow();  // the smoothed value (0 = not known yet)
++// Touch controls (hud_adapt): the x (in the game's 1280-wide HUD layout) left of which the stick covers the screen and
++// right of which the buttons do. left <= 0 and right >= 1280: nothing to avoid.
++void SetHudSafe(float left, float right);
++float HudSafeLeft();
++float HudSafeRight();
+ // Whether the GPU samples BC textures itself (natively or through BCeNabler): 1 yes, 0 no (converted on the CPU),
+ // -1 not known yet (no Vulkan device). The menu turns texture_mip_skip on with performance mode only without BC.
+ void SetGpuHasBc(bool has);

@@ -300,6 +300,14 @@ double WaitWhilePaused(int grace_ms) {
     g_pause_cv.wait(lk, [] { return !g_paused.load(); });
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
+namespace {
+std::atomic<RestartAppFn> g_restart{nullptr};
+}  // namespace
+void SetRestartApp(RestartAppFn fn) { g_restart.store(fn); }
+bool RestartApp(const char* reason) {
+    RestartAppFn fn = g_restart.load();
+    return fn && fn(reason);
+}
 void SetCreateUserFile(CreateUserFileFn fn) { g_create.store(fn); }
 int CreateUserFile(const char* name, const char* mime_type) {
     CreateUserFileFn fn = g_create.load();
