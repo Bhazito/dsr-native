@@ -1,6 +1,7 @@
 // nn::os threads and thread-local storage.
 #include <pthread.h>
 #include <sched.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -47,6 +48,7 @@ struct HostThread {
     uintptr_t stack_lo = 0, stack_hi = 0;
     std::mutex m;
     std::atomic<uint32_t> state{0};
+    std::atomic<bool> poller{false};  // see MarkPoller
 };
 
 std::mutex g_threads_mutex;
@@ -96,11 +98,36 @@ void RunTlsDestructors() {
     }
 }
 
+// The online-services scheduler thread ("NexusRevolution") polls its job list in a loop of very short sleeps: about a
+// third of a core all the time (Helio G80), for services that are never reached here. Its sleeps are stretched to
+// kPollerSleepNs and it runs at a low priority, so it stays off the cores and power the game needs.
+constexpr int64_t kPollerSleepNs = 5'000'000;
+// The online-services library names its threads "NexusRevolution Event", "... Socket", "... Surveillance" (an exact
+// "NexusRevolution" never matched, so this was never on). Logs from a Mali phone with two fast cores: the Socket
+// thread never sleeps (no SleepThread call: it loops over its timers reading the clock) and took 4-6 s of CPU per
+// 10 s; on a slower core its clock reads are too far apart for GetSystemTick's back-to-back rule to catch it.
+void MarkPoller(HostThread* ht) {
+    if (ht->name.rfind("NexusRevolution", 0) == 0) ht->poller.store(true, std::memory_order_relaxed);
+}
+thread_local int64_t t_poller_run_start = 0;  // poller thread: when it last slept or napped (ticks)
+// On the poller thread itself, before it sleeps: lowers its priority once, returns the sleep to use.
+int64_t PollerSleep(int64_t ns) {
+    thread_local bool lowered = false;
+    if (!lowered) {
+        lowered = true;
+        setpriority(PRIO_PROCESS, 0, 10);
+        LOGI(kTag, "'%s': low priority, sleeps of under %.0f ms stretched to %.0f ms (online-services polling)",
+             t_current->name.c_str(), kPollerSleepNs / 1e6, kPollerSleepNs / 1e6);
+    }
+    return std::max(ns, kPollerSleepNs);
+}
+
 void* ThreadTrampoline(void* p) {
     auto* ht = static_cast<HostThread*>(p);
     t_current = ht;
     QueryStack(ht);
     pthread_setname_np(pthread_self(), ht->name.empty() ? "guest" : ht->name.substr(0, 15).c_str());
+    MarkPoller(ht);
     dsr::platform::ReleaseInheritedPin();  // created by the pinned main thread (few fast cores: not pinned)
     dsr::profiler::RegisterCurrentThread(ht->name.empty() ? "guest" : ht->name.c_str());
     LOGD(kTag, "thread %llu '%s' start entry=%p arg=%p", (unsigned long long)ht->id, ht->name.c_str(), ht->entry,
@@ -213,19 +240,34 @@ HLE_ALIAS(nnosDestroyThread, nn_os_DestroyThread);
 HLE_FUNC(_ZN2nn2os16GetCurrentThreadEv, GuestThread*, nn_os_GetCurrentThread, ()) { return CurrentThread(); }
 HLE_ALIAS(nnosGetCurrentThread, nn_os_GetCurrentThread);
 
+// Each guest thread name, once (which of the game's worker threads exist; diagnostics).
+static void LogThreadName(const char* name) {
+    static std::mutex m;
+    static std::vector<std::string> seen;
+    const std::string n = name ? name : "";
+    std::lock_guard<std::mutex> lk(m);
+    if (seen.size() >= 128 || std::find(seen.begin(), seen.end(), n) != seen.end()) return;
+    seen.push_back(n);
+    LOGI("os", "guest thread named \"%s\"", n.c_str());
+}
+
 HLE_FUNC(_ZN2nn2os13SetThreadNameEPNS0_10ThreadTypeEPKc, void, nn_os_SetThreadName,
          (GuestThread * t, const char* name)) {
+    LogThreadName(name);
     if (HostThread* ht = Lookup(t)) {
         ht->name = name ? name : "";
         ht->name_ptr = nullptr;
+        MarkPoller(ht);
         if (ht == t_current) pthread_setname_np(pthread_self(), ht->name.substr(0, 15).c_str());
     }
 }
 
 HLE_FUNC(nnosSetThreadNamePointer, void, nnosSetThreadNamePointer, (GuestThread * t, const char* name)) {
+    LogThreadName(name);
     if (HostThread* ht = Lookup(t)) {
         ht->name = name ? name : "";
         ht->name_ptr = name;
+        MarkPoller(ht);
     }
 }
 
@@ -317,12 +359,33 @@ void RecordSleep(uintptr_t ret, uintptr_t frame, int64_t ns) {
 }  // namespace
 }  // namespace dsr::hle::os
 
+namespace dsr::hle::os {
+// From GetSystemTick: a poller thread (MarkPoller; the game is offline, so its network timing does not matter) that
+// has run 0.5 ms without sleeping naps 1.5 ms. That bounds it to about a quarter of a core, and the nap is short
+// in case it holds a lock the game also takes.
+void PollerClockRead() {
+    if (!t_current || !t_current->poller.load(std::memory_order_relaxed)) return;
+    const int64_t now = NowTicks();
+    if (!t_poller_run_start) t_poller_run_start = now;
+    if (now - t_poller_run_start < kTickFrequency / 2000) return;  // 0.5 ms
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true))
+        LOGI(kTag, "'%s' reads the clock without sleeping: it naps 1.5 ms after each 0.5 ms of running "
+             "(offline network polling)", t_current->name.c_str());
+    PollerSleep(0);  // lowers its priority once
+    timespec ts{0, 1'500'000};
+    nanosleep(&ts, nullptr);
+    t_poller_run_start = NowTicks();
+}
+}  // namespace dsr::hle::os
+
 HLE_FUNC(_ZN2nn2os11SleepThreadENS_8TimeSpanE, void, nn_os_SleepThread, (int64_t ns)) {
     dsr::hle::os::RecordSleep(reinterpret_cast<uintptr_t>(__builtin_return_address(0)),
                 *static_cast<const uintptr_t*>(__builtin_frame_address(0)), ns);  // saved x29: the caller's frame
     // In the background the game's polling threads (network, streaming) are held at their next sleep, after a
     // grace period so a save being written finishes first.
     dsr::platform::WaitWhilePaused(3000);
+    if (t_current && t_current->poller.load(std::memory_order_relaxed)) ns = PollerSleep(ns);
     if (ns <= 0) {
         sched_yield();
         return;
@@ -330,10 +393,20 @@ HLE_FUNC(_ZN2nn2os11SleepThreadENS_8TimeSpanE, void, nn_os_SleepThread, (int64_t
     timespec ts{time_t(ns / 1'000'000'000), long(ns % 1'000'000'000)};
     while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {
     }
+    t_poller_run_start = 0;
 }
 HLE_ALIAS(nnosSleepThread, nn_os_SleepThread);
 
-HLE_FUNC(_ZN2nn2os11YieldThreadEv, void, nn_os_YieldThread, ()) { sched_yield(); }
+HLE_FUNC(_ZN2nn2os11YieldThreadEv, void, nn_os_YieldThread, ()) {
+    if (t_current && t_current->poller.load(std::memory_order_relaxed)) {
+        const int64_t ns = PollerSleep(0);
+        timespec ts{0, long(ns)};
+        nanosleep(&ts, nullptr);
+        t_poller_run_start = 0;
+        return;
+    }
+    sched_yield();
+}
 
 HLE_FUNC(_ZN2nn2os20GetCurrentCoreNumberEv, int, nn_os_GetCurrentCoreNumber, ()) {
     int c = sched_getcpu();

@@ -177,6 +177,51 @@ final class SoulsIcons {
             L("M 36 45 Q 50 55 64 45", -1, 7, 2.6f, 0.9f),
             L("M 36 56 Q 50 44 64 56", -1, 1, 3.4f, 1f),
             L("M 36 56 Q 50 66 64 56", -1, 7, 2.6f, 0.9f)});
+        // ---- menu mode (the game's menus): the d-pad, accept, back, examine, swap, tabs
+        ICONS.put("m_up", new Layer[] {
+            L("M 20 66 L 50 36 L 80 66", -1, 2, 15f, 1f),
+            L("M 20 66 L 50 36 L 80 66", -1, 1, 9f, 1f),
+            L("M 50 17.5 L 55.5 23 L 50 28.5 L 44.5 23 Z", 3, 2, 1.6f, 1f)});
+        ICONS.put("m_down", new Layer[] {
+            L("M 20 34 L 50 64 L 80 34", -1, 2, 15f, 1f),
+            L("M 20 34 L 50 64 L 80 34", -1, 1, 9f, 1f),
+            L("M 50 71.5 L 55.5 77 L 50 82.5 L 44.5 77 Z", 3, 2, 1.6f, 1f)});
+        ICONS.put("m_left", new Layer[] {
+            L("M 66 20 L 36 50 L 66 80", -1, 2, 15f, 1f),
+            L("M 66 20 L 36 50 L 66 80", -1, 1, 9f, 1f),
+            L("M 18 44.5 L 23.5 50 L 18 55.5 L 12.5 50 Z", 3, 2, 1.6f, 1f)});
+        ICONS.put("m_right", new Layer[] {
+            L("M 34 20 L 64 50 L 34 80", -1, 2, 15f, 1f),
+            L("M 34 20 L 64 50 L 34 80", -1, 1, 9f, 1f),
+            L("M 77 44.5 L 82.5 50 L 77 55.5 L 71.5 50 Z", 3, 2, 1.6f, 1f)});
+        ICONS.put("m_ok", new Layer[] {
+            L("M 22 54 L 41 73 L 79 28", -1, 2, 17f, 1f),
+            L("M 22 54 L 41 73 L 79 28", -1, 1, 11f, 1f),
+            L("M 79 19 L 84 24 L 79 29 L 74 24 Z", 3, 2, 1.6f, 1f)});
+        ICONS.put("m_back", new Layer[] {
+            L("M 24 68 L 58 68 Q 76 68 76 50 Q 76 32 58 32 L 38 32", -1, 2, 16f, 1f),
+            L("M 24 68 L 58 68 Q 76 68 76 50 Q 76 32 58 32 L 38 32", -1, 1, 10f, 1f),
+            L("M 44 18 L 20 32 L 44 46 Z", 1, 2, 3f, 1f)});
+        ICONS.put("m_x", new Layer[] {
+            L("M 44 20 C 28 20 20 33 20 44 C 20 58 31 68 44 68 C 57 68 68 58 68 44 C 68 33 59 20 44 20 Z", 8, 1, 8f, 1f),
+            L("M 60 60 L 80 80", -1, 2, 16f, 1f),
+            L("M 60 60 L 80 80", -1, 1, 10f, 1f),
+            L("M 44 37 L 51 44 L 44 51 L 37 44 Z", 3, 2, 1.6f, 1f)});
+        ICONS.put("m_y", new Layer[] {
+            L("M 22 36 L 66 36", -1, 1, 9f, 1f),
+            L("M 60 24 L 80 36 L 60 48 Z", 1, 2, 3f, 1f),
+            L("M 78 64 L 34 64", -1, 1, 9f, 1f),
+            L("M 40 52 L 20 64 L 40 76 Z", 1, 2, 3f, 1f)});
+        ICONS.put("m_l", new Layer[] {
+            L("M 54 28 L 32 50 L 54 72", -1, 2, 14f, 1f),
+            L("M 76 28 L 54 50 L 76 72", -1, 2, 14f, 1f),
+            L("M 54 28 L 32 50 L 54 72", -1, 1, 8f, 1f),
+            L("M 76 28 L 54 50 L 76 72", -1, 1, 8f, 1f)});
+        ICONS.put("m_r", new Layer[] {
+            L("M 46 28 L 68 50 L 46 72", -1, 2, 14f, 1f),
+            L("M 24 28 L 46 50 L 24 72", -1, 2, 14f, 1f),
+            L("M 46 28 L 68 50 L 46 72", -1, 1, 8f, 1f),
+            L("M 24 28 L 46 50 L 24 72", -1, 1, 8f, 1f)});
     }
 
     /** Draws the icon centred on (cx, cy), `size` pixels wide; `on` = the button is pressed. */

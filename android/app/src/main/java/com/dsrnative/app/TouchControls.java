@@ -2,7 +2,10 @@ package com.dsrnative.app;
 
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.LightingColorFilter;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
@@ -10,11 +13,15 @@ import android.hardware.input.InputManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -150,6 +157,140 @@ public final class TouchControls extends View implements InputManager.InputDevic
     /** True while the player moves the controls. */
     static volatile boolean sEditing;
 
+    // ---- skins (settings.txt touch_skin) ---------------------------------------------------------------------------
+    // A skin is a set of PNG images drawn in place of the plain shapes: built in (assets/skins/<id>/) or the
+    // player's own (Download/DSRNative/skins/<folder>/). Names: a b x y l r zl zr minus plus l3 lock dpad_up dpad_down
+    // dpad_left dpad_right stick_base stick_nub ring (the camera stick); <name>_lit is used while pressed (without
+    // it, the image is drawn brighter). Each image is fitted into its button, keeping its proportions; a missing
+    // image falls back to the plain shape. The Dark Souls skin (by v39192503-ux, issue #33) is the default.
+    static final String SKIN_DEFAULT = "dark_souls", SKIN_CLASSIC = "classic";
+    /** Built in: the vector Souls icons for the mobile layout (SoulsIcons); the dark_souls pack for the rest. The default. */
+    static final String SKIN_VECTOR = "souls_vector";
+    private static volatile boolean sVector = false;
+    static final String[] SKIN_IMAGES = {"a", "b", "x", "y", "l", "r", "zl", "zr", "minus", "plus", "l3", "lock",
+            "dpad_up", "dpad_down", "dpad_left", "dpad_right", "stick_base", "stick_nub", "ring"};
+    /** The images of the skin in use (name -> bitmap); empty: the plain shapes. */
+    private static volatile Map<String, Bitmap> sSkin = new HashMap<>();
+    private static String sSkinName = "";
+
+    /** The player's skins folder (next to settings.txt). */
+    static File skinsDir(String settingsPath) {
+        File parent = new File(settingsPath == null ? "" : settingsPath).getParentFile();
+        return new File(parent == null ? new File(".") : parent, "skins");
+    }
+
+    /** The player's own skins: folders of the skins folder with at least one known image. */
+    static List<String> folderSkins(String settingsPath) {
+        List<String> out = new ArrayList<>();
+        File[] dirs = skinsDir(settingsPath).listFiles();
+        if (dirs == null) return out;
+        for (File d : dirs) {
+            if (!d.isDirectory() || d.getName().equals(SKIN_DEFAULT) || d.getName().equals(SKIN_CLASSIC)) continue;
+            for (String n : SKIN_IMAGES)
+                if (new File(d, n + ".png").isFile()) {
+                    out.add(d.getName());
+                    break;
+                }
+        }
+        java.util.Collections.sort(out, String.CASE_INSENSITIVE_ORDER);
+        return out;
+    }
+
+    /** Creates the skins folder with a short README the first time (where to put a skin, and its file names). */
+    static void prepareSkinsDir(String settingsPath) {
+        try {
+            File dir = skinsDir(settingsPath);
+            File readme = new File(dir, "README.txt");
+            if (readme.exists() || (!dir.isDirectory() && !dir.mkdirs())) return;
+            StringBuilder b = new StringBuilder();
+            b.append("Touch control skins. Make a folder here for each skin (its name is shown in the settings menu,\n")
+                    .append("Touch tab, Skin) and put PNG images in it, named:\n\n");
+            for (String n : SKIN_IMAGES) b.append("  ").append(n).append(".png\n");
+            b.append("\nring.png is the camera stick, which appears where the right side of the screen is touched.\n")
+                    .append("<name>_lit.png (for example a_lit.png) is shown while the button is pressed; without it the\n")
+                    .append("image is drawn brighter. Images are fitted into their button keeping their proportions,\n")
+                    .append("and any image left out is drawn as the plain button. Square images of 160 to 384 pixels\n")
+                    .append("work well (larger ones are reduced).\n");
+            try (FileOutputStream o = new FileOutputStream(readme)) {
+                o.write(b.toString().getBytes("UTF-8"));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Loads a skin (on a worker thread) and redraws the controls with it. */
+    static void setSkin(final Context context, final String name, final String settingsPath) {
+        final String n = name == null || name.isEmpty() ? SKIN_VECTOR : name;
+        if (n.equals(sSkinName)) return;
+        sSkinName = n;
+        final Context app = context.getApplicationContext();
+        new Thread(() -> {
+            Map<String, Bitmap> m = new HashMap<>();
+            if (!n.equals(SKIN_CLASSIC)) {
+                final String pack = n.equals(SKIN_VECTOR) ? SKIN_DEFAULT : n;  // the vector icons take the pack's other buttons
+                File dir = pack.equals(SKIN_DEFAULT) ? null : new File(skinsDir(settingsPath), pack);
+                for (String base : SKIN_IMAGES)
+                    for (String img : new String[] {base, base + "_lit"}) {
+                        Bitmap bm = loadSkinImage(app, pack, dir, img);
+                        if (bm != null) m.put(img, bm);
+                    }
+            }
+            android.util.Log.i("DSRNative", "touch controls: skin " + n + " (" + m.size() + " images)");
+            synchronized (TouchControls.class) {
+                if (!n.equals(sSkinName)) return;  // another skin was picked meanwhile
+                sSkin = m;
+                sVector = n.equals(SKIN_VECTOR);
+            }
+            final TouchControls v = sView;
+            if (v != null) v.postInvalidate();
+        }, "dsr-skin").start();
+    }
+
+    /** One image of a skin, or null: built in (dir null) from the APK's assets, else from the folder. */
+    private static Bitmap loadSkinImage(Context app, String skin, File dir, String img) {
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            if (dir == null) {
+                try (InputStream in = app.getAssets().open("skins/" + skin + "/" + img + ".png")) {
+                    return BitmapFactory.decodeStream(in);
+                }
+            }
+            File f = new File(dir, img + ".png");
+            if (!f.isFile()) return null;
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(f.getPath(), o);
+            o.inJustDecodeBounds = false;
+            o.inSampleSize = 1;
+            while (Math.max(o.outWidth, o.outHeight) / o.inSampleSize > 512) o.inSampleSize *= 2;  // memory bound
+            return BitmapFactory.decodeFile(f.getPath(), o);
+        } catch (Exception | OutOfMemoryError e) {
+            return null;  // missing or unreadable: the plain shape
+        }
+    }
+
+    /** The skin image name of a button. */
+    private static String skinName(int bit) {
+        switch (bit) {
+            case A: return "a";
+            case B: return "b";
+            case X: return "x";
+            case Y: return "y";
+            case L: return "l";
+            case R: return "r";
+            case ZL: return "zl";
+            case ZR: return "zr";
+            case MINUS: return "minus";
+            case PLUS: return "plus";
+            case L3: return "l3";
+            case R3: return "lock";
+            case UP: return "dpad_up";
+            case DOWN: return "dpad_down";
+            case LEFT: return "dpad_left";
+            case RIGHT: return "dpad_right";
+            default: return "";
+        }
+    }
+
     /**
      * Lets the player move the controls (shown for it even when they are off or hidden). Save writes the layout to
      * settings.txt; `done` runs on the UI thread when the editor closes (saved or not).
@@ -236,6 +377,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
     /** Menu mode (the MENU button): the controls made for the game's menus (equipment, inventory, title). */
     private boolean mMenuMode;
     private final float[] mStartX = new float[16], mStartY = new float[16];
+    /** Menu mode's swipe pad: when each pointer went down, whether it moved the cursor, and a second finger joined. */
+    private final long[] mPadT = new long[16];
+    private final boolean[] mPadMoved = new boolean[16];
+    private boolean mPadTwo;
     private final boolean[] mSwiped = new boolean[16];
     // Holds: per finger, a timer that fires after a press (guard/parry -> block, heavy attack -> pressed and held).
     private final Runnable[] mHoldRun = new Runnable[16];
@@ -562,20 +707,20 @@ public final class TouchControls extends View implements InputManager.InputDevic
      * screen is a swipe pad (a drag moves the cursor a step per distance).
      */
     private void layoutMenu(int w, int h, float u) {
-        final float dx = 3.3f * u, dy = h - 3.6f * u, d = 1.75f * u, s = 1.6f * u;
+        final float dx = 3.4f * u, dy = h - 3.7f * u, d = 1.95f * u, s = 1.8f * u;
         place(UP, dx, dy - d, s, s);
         place(DOWN, dx, dy + d, s, s);
         place(LEFT, dx - d, dy, s, s);
         place(RIGHT, dx + d, dy, s, s);
-        final float fx = w - 3.4f * u, fy = h - 3.4f * u, fd = 1.8f * u, fs = 1.7f * u;
+        final float fx = w - 3.5f * u, fy = h - 3.5f * u, fd = 1.95f * u, fs = 1.9f * u;
         place(A, fx + fd, fy, fs, fs);
         place(B, fx, fy + fd, fs, fs);
         place(X, fx, fy - fd, fs, fs);
         place(Y, fx - fd, fy, fs, fs);
-        place(ZL, 1.9f * u, 1.1f * u, 2.6f * u, 1.2f * u);
-        place(L, 1.9f * u, 2.6f * u, 2.6f * u, 1.2f * u);
-        place(ZR, w - 5.2f * u, 2.6f * u, 2.6f * u, 1.2f * u);
-        place(R, w - 2.1f * u, 2.6f * u, 2.6f * u, 1.2f * u);
+        place(ZL, 1.9f * u, 1.1f * u, 2.6f * u, 1.2f * u);  // hidden: the menus do not use the triggers
+        place(ZR, w - 5.2f * u, 4.6f * u, 2.6f * u, 1.2f * u);
+        place(L, 2.1f * u, 1.7f * u, 2.8f * u, 1.3f * u);
+        place(R, w - 2.1f * u, 2.9f * u, 2.8f * u, 1.3f * u);
         place(MINUS, w / 2f - 1.3f * u, 0.9f * u, 1.0f * u, 1.0f * u);
         place(PLUS, w / 2f + 1.3f * u, 0.9f * u, 1.0f * u, 1.0f * u);
         place(SETTINGS, w - 2.4f * u, 1.0f * u, 0.9f * u, 0.9f * u);
@@ -590,7 +735,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private boolean vis(Button b) {
         if (mMenuMode && !mEditing) {
             switch (b.bit) {
-                case A: case B: case X: case Y: case L: case R: case ZL: case ZR: case PLUS: case MINUS:
+                case A: case B: case X: case Y: case L: case R: case PLUS: case MINUS:
                 case UP: case DOWN: case LEFT: case RIGHT: case SETTINGS: case MENUMODE:
                     return true;
                 default:
@@ -980,6 +1125,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             return true;
         }
         final int action = e.getActionMasked();
+        if (edgeSwipe(e)) return true;
         if (!mShown) {
             if (action == MotionEvent.ACTION_DOWN) checkDoubleTap(e.getX(), e.getY());
             return true;
@@ -1009,6 +1155,49 @@ public final class TouchControls extends View implements InputManager.InputDevic
         sendState();
         invalidate();
         return true;
+    }
+
+    // ---- swipe in from the left edge: opens the settings menu ------------------------------------------------------
+    // A finger that comes down within EDGE_DP of the left edge and moves right by a sixth of the screen's width
+    // (mostly sideways) opens the menu, whatever it was pressing (let go first). Without the touch controls, the
+    // same gesture is caught by native code (android_main.cpp, OnInput).
+    static final float EDGE_DP = 24f;
+    private final boolean[] mEdge = new boolean[16];
+    private final float[] mEdgeX = new float[16], mEdgeY = new float[16];
+
+    private boolean edgeSwipe(MotionEvent e) {
+        final int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+            int i = e.getActionIndex(), id = e.getPointerId(i);
+            if (id >= 0 && id < 16) {
+                mEdge[id] = e.getX(i) <= EDGE_DP * mDensity;
+                mEdgeX[id] = e.getX(i);
+                mEdgeY[id] = e.getY(i);
+            }
+        } else if (action == MotionEvent.ACTION_MOVE) {
+            for (int i = 0; i < e.getPointerCount(); i++) {
+                int id = e.getPointerId(i);
+                if (id < 0 || id >= 16 || !mEdge[id]) continue;
+                float dx = e.getX(i) - mEdgeX[id], dy = Math.abs(e.getY(i) - mEdgeY[id]);
+                if (dy > 0.5f * Math.max(dx, 1f) && dy > 24 * mDensity) {
+                    mEdge[id] = false;  // mostly up or down: not the gesture
+                } else if (dx >= getWidth() / 6f) {
+                    mEdge[id] = false;
+                    android.util.Log.i("DSRNative", "swipe from the left edge: opening the settings menu");
+                    releaseAll();
+                    sendState();
+                    invalidate();
+                    SettingsMenu.show(mActivity);
+                    return true;
+                }
+            }
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+            int id = e.getPointerId(e.getActionIndex());
+            if (id >= 0 && id < 16) mEdge[id] = false;
+        } else if (action == MotionEvent.ACTION_CANCEL) {
+            java.util.Arrays.fill(mEdge, false);
+        }
+        return false;
     }
 
     private void checkDoubleTap(float x, float y) {
@@ -1108,6 +1297,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
             mKind[id] = K_MENUPAD;
             mStartX[id] = x;
             mStartY[id] = y;
+            mPadT[id] = SystemClock.uptimeMillis();
+            mPadMoved[id] = false;
+            for (int k = 0; k < 16; k++)
+                if (k != id && mKind[k] == K_MENUPAD) mPadTwo = true;  // two fingers on the pad: a "back" tap
         } else if (mStickPointer < 0 && onStick(x, y)) {
             mKind[id] = K_STICK;
             mStickPointer = id;
@@ -1169,6 +1362,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
                     pulse(find(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? RIGHT : LEFT) : (dy > 0 ? DOWN : UP)));
                     mStartX[id] = x;
                     mStartY[id] = y;
+                    mPadMoved[id] = true;
                 }
                 break;
             }
@@ -1208,6 +1402,14 @@ public final class TouchControls extends View implements InputManager.InputDevic
             if (mHeavyOn[id] && mOn[id] != null) mOn[id].pressCount--;  // was held: let go
             else if (!mSwiped[id] && mOn[id] != null) pulse(mOn[id]);   // a quick tap: the heavy attack
             mHeavyOn[id] = false;
+        }
+        if (mKind[id] == K_MENUPAD) {
+            // A quick tap that moved nothing: accept; with a second finger: back. (The swipe pad is the whole screen
+            // between the buttons.)
+            if (!mPadMoved[id] && SystemClock.uptimeMillis() - mPadT[id] < 280) pulse(find(mPadTwo ? B : A));
+            boolean other = false;
+            for (int k = 0; k < 16; k++) if (k != id && mKind[k] == K_MENUPAD) other = true;
+            if (!other) mPadTwo = false;
         }
         if (mKind[id] == K_STICK) mStickPointer = -1;
         if (mKind[id] == K_RSTICK) mRStickPointer = -1;
@@ -1282,6 +1484,11 @@ public final class TouchControls extends View implements InputManager.InputDevic
      */
     private void drawSkin(Canvas c, Button b, boolean on) {
         final float x = b.cx, y = b.cy, cap = Math.max(8f, b.w * 0.115f);
+        if (mMenuMode && menuIconName(b.bit) != null) {
+            SoulsIcons.draw(c, menuIconName(b.bit), x, y, Math.min(b.w, b.h) * 0.78f, on, mSoul);
+            menuCaption(c, b);
+            return;
+        }
         mIcon.setColor(on ? 0xFF000000 : 0xFFF2E3B3);  // chevrons and captions
         mIcon.setStyle(Paint.Style.STROKE);
         mIcon.setStrokeWidth(Math.max(2f, b.w * 0.06f));
@@ -1336,16 +1543,75 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     // ---- drawing --------------------------------------------------------------------------------------------
 
+    private final Paint mBitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final LightingColorFilter mPressedFilter = new LightingColorFilter(0xFFFFFFFF, 0x00383838);
+    private final RectF mDst = new RectF();
+
+    /**
+     * Draws a skin image fitted into a w x h box at (cx, cy), keeping its proportions; brighter when pressed and the
+     * skin has no _lit image. False if the skin has no such image (the plain shape is drawn instead).
+     */
+    private boolean drawSkin(Canvas c, Map<String, Bitmap> skin, String name, boolean on, float cx, float cy, float w,
+            float h, int alpha) {
+        Bitmap bm = on ? skin.get(name + "_lit") : null;
+        boolean brighten = false;
+        if (bm == null) {
+            bm = skin.get(name);
+            brighten = on;
+        }
+        if (bm == null) return false;
+        float s = Math.min(w / bm.getWidth(), h / bm.getHeight());
+        float dw = bm.getWidth() * s, dh = bm.getHeight() * s;
+        mDst.set(cx - dw / 2, cy - dh / 2, cx + dw / 2, cy + dh / 2);
+        mBitmapPaint.setAlpha(alpha);
+        mBitmapPaint.setColorFilter(brighten ? mPressedFilter : null);
+        c.drawBitmap(bm, null, mDst, mBitmapPaint);
+        return true;
+    }
+
+    /** The vector icon of a button in the menu mode, null for those that keep the pack's picture. */
+    private static String menuIconName(int bit) {
+        switch (bit) {
+            case UP: return "m_up";
+            case DOWN: return "m_down";
+            case LEFT: return "m_left";
+            case RIGHT: return "m_right";
+            case A: return "m_ok";
+            case B: return "m_back";
+            case X: return "m_x";
+            case Y: return "m_y";
+            case L: return "m_l";
+            case R: return "m_r";
+            default: return null;
+        }
+    }
+
+    /** Menu mode: what A and B do in the game's menus, under their pictures (the pack's A and B show combat icons). */
+    private void menuCaption(Canvas c, Button b) {
+        final String key = b.bit == A ? "menu_ok" : b.bit == B ? "menu_back" : b.bit == X ? "menu_x" : b.bit == Y ? "menu_y" : null;
+        if (key == null) return;
+        final float size = mText.getTextSize();
+        mText.setTextSize(size * 0.62f);
+        mText.setColor(0xFFF2E3B3);
+        c.drawText(Strings.t(key), b.cx, b.cy + b.h / 2 + size * 0.75f, mText);
+        mText.setTextSize(size);
+    }
+
     @Override
     protected void onDraw(Canvas c) {
         if (!mShown) return;
         if (mEditing) c.drawColor(0x50000000);
+        final Map<String, Bitmap> skin = sSkin;
         // Stick (the knob stays inside the ring); the menu mode has none (a swipe pad instead).
         final float bx = mStickBaseX, by = mStickBaseY;
+        final boolean stickSel = mEditing && ("stick".equals(mDragGroup) || "stick".equals(mSelGroup));
         if (!mMenuMode || mEditing) {
-        mFill.setColor(mEditing && ("stick".equals(mDragGroup) || "stick".equals(mSelGroup)) ? 0xA0C9A55C : 0x40000000);
-        c.drawCircle(bx, by, mStickRadius, mFill);
-        c.drawCircle(bx, by, mStickRadius, mStroke);
+        if (stickSel || !drawSkin(c, skin, "stick_base", mStickPointer >= 0, bx, by, 2 * mStickRadius,
+                2 * mStickRadius, 255)) {
+            mFill.setColor(stickSel ? 0xA0C9A55C : 0x40000000);
+            c.drawCircle(bx, by, mStickRadius, mFill);
+            c.drawCircle(bx, by, mStickRadius, mStroke);
+        }
         float kx = bx, ky = by;
         if (mStickPointer >= 0) {
             float dx = mStickX - bx, dy = mStickY - by, len = (float) Math.sqrt(dx * dx + dy * dy);
@@ -1356,23 +1622,31 @@ public final class TouchControls extends View implements InputManager.InputDevic
             kx = bx + dx;
             ky = by + dy;
         }
-        mFill.setColor(mStickPointer >= 0 ? 0xA0FFFFFF : 0x60FFFFFF);
-        c.drawCircle(kx, ky, mStickRadius * 0.45f, mFill);
+        if (!drawSkin(c, skin, "stick_nub", mStickPointer >= 0, kx, ky, mStickRadius, mStickRadius, 255)) {
+            mFill.setColor(mStickPointer >= 0 ? 0xA0FFFFFF : 0x60FFFFFF);
+            c.drawCircle(kx, ky, mStickRadius * 0.45f, mFill);
+        }
         // Camera stick, only while touched, faint: 10% opaque on screen (whatever touch_opacity is).
         if (mRStickPointer >= 0) {
             final int a = Math.max(1, Math.min(255, Math.round(255 * 0.10f / Math.max(0.1f, getAlpha()))));
-            mFill.setColor(a << 24);
-            c.drawCircle(mRBaseX, mRBaseY, mRRadius, mFill);
-            mStroke.setAlpha(a);
-            c.drawCircle(mRBaseX, mRBaseY, mRRadius, mStroke);
-            mStroke.setAlpha(0xFF);
+            // A skin's camera ring is an image of its own: shown at 40% (the plain one, a faint outline, at 10%).
+            final int sa = Math.max(1, Math.min(255, Math.round(255 * 0.40f / Math.max(0.1f, getAlpha()))));
+            if (!drawSkin(c, skin, "ring", false, mRBaseX, mRBaseY, 2 * mRRadius, 2 * mRRadius, sa)) {
+                mFill.setColor(a << 24);
+                c.drawCircle(mRBaseX, mRBaseY, mRRadius, mFill);
+                mStroke.setAlpha(a);
+                c.drawCircle(mRBaseX, mRBaseY, mRRadius, mStroke);
+                mStroke.setAlpha(0xFF);
+            }
             float dx = mRX - mRBaseX, dy = mRY - mRBaseY, len = (float) Math.sqrt(dx * dx + dy * dy);
             if (len > mRRadius) {
                 dx = dx / len * mRRadius;
                 dy = dy / len * mRRadius;
             }
-            mFill.setColor((a << 24) | 0xFFFFFF);
-            c.drawCircle(mRBaseX + dx, mRBaseY + dy, mRRadius * 0.45f, mFill);
+            if (!drawSkin(c, skin, "stick_nub", true, mRBaseX + dx, mRBaseY + dy, mRRadius, mRRadius, sa)) {
+                mFill.setColor((a << 24) | 0xFFFFFF);
+                c.drawCircle(mRBaseX + dx, mRBaseY + dy, mRRadius * 0.45f, mFill);
+            }
         }
         } else {
             mText.setColor(0x66FFFFFF);
@@ -1385,10 +1659,18 @@ public final class TouchControls extends View implements InputManager.InputDevic
         for (Button b : mButtons) {
             if (!vis(b)) continue;
             boolean on = b.pressCount > 0 || (b.bit == 0 && mMore);
-            final boolean skin = sMobile && hasSkin(b) && (!mMenuMode || b.bit == SETTINGS);
-            mFill.setColor(mEditing && (b.group.equals(mDragGroup) || b.group.equals(mSelGroup)) ? 0xC0C9A55C
-                    : on ? 0x90FFFFFF : 0x50000000);
-            if (skin) mStroke.setColor(0xFFC9A55C);  // skin: gold ring, icon inside
+            boolean sel = mEditing && (b.group.equals(mDragGroup) || b.group.equals(mSelGroup));
+            // The vector Souls icons (SoulsIcons) draw the mobile layout's actions; every other button (the menu mode's
+            // d-pad, A / B / X / Y, shoulders, - / +, the classic layout) takes its picture from the skin pack.
+            final boolean menuVec = mMenuMode && !mEditing && sVector && menuIconName(b.bit) != null;
+            final boolean vec = menuVec || (sMobile && hasSkin(b) && (sVector ? (!mMenuMode || b.bit == SETTINGS)
+                    : (b.bit == SETTINGS || (b.bit == MENUMODE && !mMenuMode))));
+            if (!sel && !vec && drawSkin(c, skin, skinName(b.bit), on, b.cx, b.cy, b.w, b.round ? b.w : b.h, 255)) {
+                if (mMenuMode) menuCaption(c, b);
+                continue;
+            }
+            mFill.setColor(sel ? 0xC0C9A55C : on ? 0x90FFFFFF : 0x50000000);
+            if (vec) mStroke.setColor(0xFFC9A55C);  // skin: gold ring, icon inside
             if (b.round) {
                 c.drawCircle(b.cx, b.cy, b.w / 2, mFill);
                 c.drawCircle(b.cx, b.cy, b.w / 2, mStroke);
@@ -1398,8 +1680,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 c.drawRoundRect(mRect, r, r, mFill);
                 c.drawRoundRect(mRect, r, r, mStroke);
             }
-            if (skin) mStroke.setColor(0xFFFFFFFF);
-            if (skin) {
+            if (vec) mStroke.setColor(0xFFFFFFFF);
+            if (vec) {
                 drawSkin(c, b, on);
             } else {
                 mText.setColor(on ? 0xFF000000 : 0xFFFFFFFF);

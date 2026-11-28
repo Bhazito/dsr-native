@@ -8,6 +8,7 @@
 //   settings.txt
 //   drivers/       custom Vulkan drivers (.zip as for AdrenoTools, or a bare .so), chosen with gpu_driver
 //   logs/          dsr_<date>_<time>.txt run logs, frame captures, shader dumps (also logcat: adb logcat -s 'DSR/*')
+#include <android/asset_manager.h>
 #include <android/input.h>
 #include <android/log.h>
 #include <android_native_app_glue.h>
@@ -356,6 +357,61 @@ void PruneOldLogs(android_app* app) {
     if (attached_here) vm->DetachCurrentThread();
 }
 
+// The run log's start time (names the logcat file) and whether it went through MediaStore (Download/DSRNative/logs).
+tm g_log_time{};
+bool g_log_via_media_store = false;
+
+// After the settings are read (detailed_logs, see RuntimeConfig). Detailed: the logcat mirror is started (its file
+// named after the run log). Standard: Info-level logging, and old files in the logs folder are removed, keeping the
+// 2 newest starts' run logs, logcat files and shader dumps (frame captures are left alone: the player made them).
+void ApplyLogMode(android_app* app, const dsr::RuntimeConfig& cfg, const std::string& base) {
+    if (cfg.detailed_logs) {
+        LOGI(kTag, "detailed diagnostic files on: logcat mirror, shader dump%s, all log files kept",
+             cfg.auto_capture ? ", automatic frame captures" : "");
+        if (!g_log_via_media_store) return;
+        char logcat_name[80];
+        strftime(logcat_name, sizeof(logcat_name), "dsr_%Y%m%d_%H%M%S_logcat.txt", &g_log_time);
+        std::string why;
+        int lfd = CreateDownloadViaMediaStore(app, logcat_name, &why);
+        if (lfd >= 0) {
+            LOGI(kTag, "logcat file: Download/DSRNative/logs/%s", logcat_name);
+            StartLogcatMirror(lfd);
+        } else {
+            LOGW(kTag, "logcat file not created: %s", why.c_str());
+        }
+        return;
+    }
+    LOGI(kTag, "standard log files (Detailed diagnostic files off in the settings menu): this log only, at Info level");
+    dsr::SetLogLevel(dsr::LogLevel::Info);
+    // Our files are dsr_<yyyymmdd>_<hhmmss>[...]: the time stamp sorts them. Keep those of the 2 newest run logs.
+    const std::string dir = base + "/logs";
+    DIR* d = opendir(dir.c_str());
+    if (!d) return;
+    std::vector<std::string> runs, files;
+    while (dirent* e = readdir(d)) {
+        const std::string n = e->d_name;
+        int ymd, hms;
+        char tail[16];
+        if (sscanf(n.c_str(), "dsr_%8d_%6d%15s", &ymd, &hms, tail) == 3 && !strcmp(tail, ".txt")) runs.push_back(n);
+        if (n.rfind("dsr_", 0) == 0 && n.rfind("dsr_frame_", 0) != 0 &&
+            (n.size() > 4 && (n.compare(n.size() - 4, 4, ".txt") == 0 || n.compare(n.size() - 4, 4, ".bin") == 0)))
+            files.push_back(n);
+    }
+    closedir(d);
+    constexpr size_t kKeep = 2;  // the player asked for two log sets: this run and the previous one
+    if (runs.size() <= kKeep) return;
+    std::sort(runs.begin(), runs.end());
+    const std::string cutoff = runs[runs.size() - kKeep].substr(4, 15);  // yyyymmdd_hhmmss of the oldest kept
+    int removed = 0;
+    for (const std::string& n : files) {
+        // dsr_<stamp>... and dsr_shaders_<stamp>...: compare the stamp.
+        const size_t at = n.rfind("dsr_shaders_", 0) == 0 ? 12 : 4;
+        if (n.size() < at + 15 || n.compare(at, 15, cutoff) >= 0) continue;
+        if (unlink((dir + "/" + n).c_str()) == 0) removed++;
+    }
+    if (removed) LOGI(kTag, "removed %d old log file(s) from %s (the 2 newest starts' are kept)", removed, dir.c_str());
+}
+
 void SetupLogFile(android_app* app) {
     g_app_for_files = app;
     dsr::platform::SetRestartApp(&RestartAppImpl);
@@ -374,16 +430,8 @@ void SetupLogFile(android_app* app) {
     if (fd >= 0) {
         dsr::SetLogFileFd(fd);
         LOGI(kTag, "log file: Download/DSRNative/logs/%s (via MediaStore)", name);
-        char logcat_name[80];
-        strftime(logcat_name, sizeof(logcat_name), "dsr_%Y%m%d_%H%M%S_logcat.txt", &t);
-        std::string why2;
-        int lfd = CreateDownloadViaMediaStore(app, logcat_name, &why2);
-        if (lfd >= 0) {
-            LOGI(kTag, "logcat file: Download/DSRNative/logs/%s", logcat_name);
-            StartLogcatMirror(lfd);
-        } else {
-            LOGW(kTag, "logcat file not created: %s", why2.c_str());
-        }
+        g_log_time = t;
+        g_log_via_media_store = true;
         return;
     }
     failures.push_back("MediaStore Download/DSRNative/logs: " + why);
@@ -441,6 +489,8 @@ std::atomic<bool> g_touch_visible{false};  // the on-screen controls show (set b
 std::atomic<uint64_t> g_pad_buttons{0};    // the controller's buttons (copy of g_pad.buttons, for other threads)
 std::atomic<uint64_t> g_touch_buttons{0};  // the on-screen buttons
 std::atomic<bool> g_menu_open{false};
+// Set by a swipe in from the left edge (no touch controls) or the Back key: MenuWatcher opens the menu.
+std::atomic<bool> g_menu_request{false};
 std::string g_custom_game_dir;  // settings.txt `game_dir`: a game folder the player picked
 
 #define TOUCH_HELP                                                                                            \
@@ -457,7 +507,8 @@ std::string g_custom_game_dir;  // settings.txt `game_dir`: a game folder the pl
 #define GPU_DRIVER_HELP                                                                                      \
     "# gpu_driver: system = the phone's own Vulkan driver; or the name of a file in the drivers folder next\n" \
     "# to this file: a driver .zip as made for AdrenoTools (e.g. Mesa Turnip) or a bare .so\n"                 \
-    "# (e.g. gpu_driver = turnip.zip). If it cannot be loaded, the system driver is used.\n"
+    "# (e.g. gpu_driver = turnip.zip), or a driver that comes with the app: Turnip_Gen8_V39 (Adreno).\n" \
+    "# If it cannot be loaded, the system driver is used.\n"
 #define BC_ENABLER_HELP                                                                                      \
     "# bc_enabler: 1 = on Adreno 6xx system drivers, patch in the compressed (BC) texture formats the GPU\n"   \
     "# supports but the driver hides (faster, and some textures look right); 0 = decode them on the CPU\n"
@@ -515,6 +566,12 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
                     "# auto_capture: 1 = save a few frame captures (dsr_frame_*.bin) during play, for diagnostics\n"
                     "# (pressing both sticks in, L3 + R3, always saves one)\n"
                     "auto_capture = %d\n"
+                    "# detailed_logs: 1 = also write the logcat mirror, a shader dump and (with auto_capture) frame\n"
+                    "# captures, and keep every log file; 0 = one log per start, the 10 newest starts' files kept\n"
+                    "detailed_logs = 0\n"
+                    "# keep_alive: 1 = a \"DSR Native is running\" notification while the game runs, so Android closes\n"
+                    "# the game in the background far less often; 0 = off\n"
+                    "keep_alive = 1\n"
                     "# profile: 1 = log where the CPU time goes every 10 s (diagnostics, costs ~1%%)\n"
                     "profile = %d\n"
                     "# gamma: extra display gamma on top of the in-game brightness (1.0 = as the game draws it;\n"
@@ -565,10 +622,12 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             const int v = atoi(value);
             if (!strcmp(key, "fps")) {  // e.g. 45: a steady cap below 60; auto: dynamic (60 / 30 / 20)
                 cfg->dynamic_fps = !strcmp(value, "auto");
-                cfg->target_fps = cfg->dynamic_fps ? 60 : std::clamp(v, 15, 60);
+                cfg->unlocked_fps = !strcmp(value, "unlocked");
+                cfg->target_fps = cfg->dynamic_fps || cfg->unlocked_fps ? 60 : std::clamp(v, 15, 60);
             } else if (!strcmp(key, "min_fps")) cfg->min_fps = std::clamp(v, 15, 30);
             else if (!strcmp(key, "async_pipelines")) cfg->async_pipelines = v != 0;
             else if (!strcmp(key, "auto_capture")) cfg->auto_capture = v != 0;
+            else if (!strcmp(key, "detailed_logs")) cfg->detailed_logs = v != 0;
             else if (!strcmp(key, "auto_profile")) cfg->auto_profile = v != 0;
             else if (!strcmp(key, "gpu_hang_restart")) cfg->gpu_hang_restart = v != 0;
             else if (!strcmp(key, "hud_adapt")) cfg->hud_adapt = v != 0;
@@ -586,6 +645,8 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "hud_box")) cfg->hud_box = v != 0;
             else if (!strcmp(key, "compositor_scaling")) cfg->compositor_scaling = v != 0;
             else if (!strcmp(key, "max_anisotropy")) cfg->max_anisotropy = v;
+            else if (!strcmp(key, "geo_cache_mb")) cfg->geo_cache_mb = std::clamp(v, 32, 512);
+            else if (!strcmp(key, "anisotropy")) cfg->anisotropy = v < 0 ? -1 : std::min(v, 16);
             else if (!strcmp(key, "shadow_compare")) cfg->shadow_compare = std::clamp(v, 0, 3);
             else if (!strcmp(key, "skip_shadows")) cfg->skip_shadows = v != 0;
                 else if (!strcmp(key, "no_dof")) { cfg->no_dof = v != 0; cfg->no_dof_legacy = v == 2; }
@@ -606,6 +667,9 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             }
             else if (!strcmp(key, "bc_etc2")) cfg->bc_etc2 = v != 0;
             else if (!strcmp(key, "bc3_etc2")) cfg->bc3_etc2 = v != 0;
+            else if (!strcmp(key, "tex_cache_mb")) cfg->tex_cache_mb = std::clamp(v, 0, 4096);
+            else if (!strcmp(key, "bc_astc")) cfg->bc_astc = v != 0;
+            else if (!strcmp(key, "astc_block")) cfg->astc_block = v == 6 || v == 8 ? v : 4;
             else if (!strcmp(key, "aspect_ratio")) {
                 cfg->aspect_ratio = value;
                 have_aspect = true;
@@ -647,8 +711,19 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
                 have_present_mode = true;
             } else if (!strcmp(key, "settings_version")) settings_version = v;
             else if (!strcmp(key, "mali_barriers")) cfg->mali_barriers = v != 0;
+            else if (!strcmp(key, "mali_tile_turbo")) cfg->mali_tile_turbo = v != 0;
+            else if (!strcmp(key, "sharp_hud")) cfg->sharp_hud = v != 0;
+            else if (!strcmp(key, "fxaa")) cfg->fxaa = std::clamp(v, 0, 2);
+            else if (!strcmp(key, "fsr")) cfg->fsr = v != 0;
+            else if (!strcmp(key, "shadow_quality")) cfg->shadow_quality = std::clamp(v, 0, 3);
+            else if (!strcmp(key, "skip_prepass")) cfg->skip_prepass = v != 0;
+            else if (!strcmp(key, "skip_hidden")) cfg->skip_hidden = std::clamp(v, 0, 2);
             else if (!strcmp(key, "performance_mode")) cfg->performance_mode = v != 0;
             else if (!strcmp(key, "texture_mip_skip")) cfg->texture_mip_skip = std::clamp(v, 0, 1);
+            else if (!strcmp(key, "pass_load_skip")) cfg->pass_load_skip = v != 0;
+            else if (!strcmp(key, "staging_memory")) cfg->staging_memory = value;
+            else if (!strcmp(key, "recorder_copies")) cfg->recorder_copies = v != 0;
+            else if (!strcmp(key, "lighter_post_fx")) cfg->lighter_post_fx = v != 0;
             else if (!strcmp(key, "gamma")) {
                 const float g = float(atof(value));
                 cfg->gamma = g >= 0.5f && g <= 3.0f ? g : 1.0f;
@@ -722,12 +797,12 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
     }
     LOGI(kTag, "settings (%s): fps %d%s, async pipelines %s, auto capture %s, profile %s, gamma %.2f, exposure %.2f, "
          "present mode %s, face buttons by %s",
-         path.c_str(), cfg->target_fps, cfg->dynamic_fps ? " (auto)" : "", cfg->async_pipelines ? "on" : "off", cfg->auto_capture ? "on" : "off",
+         path.c_str(), cfg->target_fps, cfg->dynamic_fps ? " (auto)" : cfg->unlocked_fps ? " (unlocked)" : "", cfg->async_pipelines ? "on" : "off", cfg->auto_capture ? "on" : "off",
          cfg->profile ? "on" : "off", cfg->gamma, cfg->exposure, cfg->present_mode.c_str(),
          g_face_by_position ? "position" : "label");
-    LOGI(kTag, "settings: gpu_driver %s, bc_enabler %d, language %s, render scale %.2f, shadow_compare %d, game_hooks %d, skip_intro %d, render_pass_objects %d, mali_barriers %d, performance_mode %d, texture_mip_skip %d, present_mode %s, hole_test %d", cfg->gpu_driver.c_str(),
+    LOGI(kTag, "settings: gpu_driver %s, bc_enabler %d, language %s, render scale %.2f, shadow_compare %d, game_hooks %d, skip_intro %d, render_pass_objects %d, mali_barriers %d, mali_tile_turbo %d, performance_mode %d, texture_mip_skip %d, lighter_post_fx %d, present_mode %s, hole_test %d", cfg->gpu_driver.c_str(),
          int(cfg->bc_enabler), cfg->language.c_str(), cfg->render_scale, cfg->shadow_compare,
-         int(cfg->game_hooks), int(cfg->skip_intro), int(cfg->render_pass_objects), int(cfg->mali_barriers), int(cfg->performance_mode), cfg->texture_mip_skip, cfg->present_mode.c_str(),
+         int(cfg->game_hooks), int(cfg->skip_intro), int(cfg->render_pass_objects), int(cfg->mali_barriers), int(cfg->mali_tile_turbo), int(cfg->performance_mode), cfg->texture_mip_skip, int(cfg->lighter_post_fx), cfg->present_mode.c_str(),
          cfg->hole_test);
     if (cfg->skip_shadows) {
     if (!cfg->shadow_compare) cfg->shadow_compare = 3;
@@ -736,6 +811,12 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
     if (cfg->no_dof || cfg->no_bloom)
         LOGI(kTag, "settings: no_dof %d, no_bloom %d", int(cfg->no_dof), int(cfg->no_bloom));
     if (cfg->skip_small_passes) LOGI(kTag, "settings: skip_small_passes %d pixels", cfg->skip_small_passes);
+    // The newer graphics settings (one line, so a report shows what was tried).
+    LOGI(kTag, "settings: sharp_hud %d, fsr %d, fxaa %d, shadow_quality %d, anisotropy %d, skip_hidden %d, skip_prepass %d, "
+         "bc_astc %d, astc_block %d, bc3_etc2 %d, tex_cache_mb %d, geo_cache_mb %d, performance_mode %d",
+         int(cfg->sharp_hud), int(cfg->fsr), cfg->fxaa, cfg->shadow_quality, cfg->anisotropy, cfg->skip_hidden,
+         int(cfg->skip_prepass), int(cfg->bc_astc), cfg->astc_block, int(cfg->bc3_etc2), cfg->tex_cache_mb, cfg->geo_cache_mb,
+         int(cfg->performance_mode));
     if (!g_custom_game_dir.empty()) LOGI(kTag, "settings: game_dir %s", g_custom_game_dir.c_str());
     LOGI(kTag, "settings: touch controls %s, opacity %.2f, camera speed %.2f%s", g_touch.enabled ? "on" : "off",
          g_touch.opacity, g_touch.camera_speed, g_touch.camera_invert ? ", camera inverted" : "");
@@ -750,7 +831,11 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
 constexpr const char* kSharedDir = "/storage/emulated/0/Download/DSRNative";
 
 // GameActivity.storageAccess(): 0 = still waiting for the player's answer, 1 = granted, 2 = refused.
-int StorageAccess(android_app* app) {
+int CallActivityStaticInt(android_app* app, const char* name, int fallback);
+int StorageAccess(android_app* app) { return CallActivityStaticInt(app, "storageAccess", 2); }
+
+// A static `int name()` of the activity class (GameActivity); `fallback` if it cannot be called.
+int CallActivityStaticInt(android_app* app, const char* name, int fallback) {
     JavaVM* vm = app->activity->vm;
     JNIEnv* env = nullptr;
     bool attached_here = false;
@@ -758,13 +843,13 @@ int StorageAccess(android_app* app) {
         if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return 2;
         attached_here = true;
     }
-    int r = 2;
+    int r = fallback;
     jclass cls = env->GetObjectClass(app->activity->clazz);
-    jmethodID m = cls ? env->GetStaticMethodID(cls, "storageAccess", "()I") : nullptr;
+    jmethodID m = cls ? env->GetStaticMethodID(cls, name, "()I") : nullptr;
     if (m && !env->ExceptionCheck()) r = env->CallStaticIntMethod(cls, m);
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
-        r = 2;
+        r = fallback;
     }
     if (attached_here) vm->DetachCurrentThread();
     return r;
@@ -937,6 +1022,9 @@ std::vector<std::string> Unzip(const std::string& zip, const std::string& dir, c
     return out;
 }
 
+// GPU drivers that come with the app (android/app/src/main/assets/drivers/<name>.zip; licence notes beside them).
+const char* const kBundledDrivers[] = {"Turnip_Gen8_V39"};
+
 // settings.txt `gpu_driver`: the file in <base>/drivers is copied (a .so) or unpacked (a .zip) into the app's
 // private folder, since libraries cannot be loaded from shared storage. Sets cfg->gpu_driver_dir/_lib.
 void PrepareGpuDriver(android_app* app, const std::string& base, dsr::RuntimeConfig* cfg) {
@@ -944,14 +1032,49 @@ void PrepareGpuDriver(android_app* app, const std::string& base, dsr::RuntimeCon
     mkdir(drivers.c_str(), 0775);
     cfg->native_lib_dir = NativeLibraryDir(app);
     if (cfg->gpu_driver.empty() || cfg->gpu_driver == "system") return;
-    const std::string src = drivers + "/" + cfg->gpu_driver;
-    if (!FileExists(src)) {
-        LOGW(kTag, "gpu_driver: %s not found: using the system driver", src.c_str());
-        return;
-    }
     const char* priv = app->activity->internalDataPath;
     if (!priv || cfg->native_lib_dir.empty()) {
         LOGW(kTag, "gpu_driver: no private folder or native library folder: using the system driver");
+        return;
+    }
+    std::string src = drivers + "/" + cfg->gpu_driver;
+    // Drivers that come with the app (APK assets/drivers/<name>.zip, chosen by name without ".zip"): copied out of
+    // the APK into the private folder first (kept there while it is the same size).
+    for (const char* bundled : kBundledDrivers) {
+        if (cfg->gpu_driver != bundled) continue;
+        const std::string asset = std::string("drivers/") + bundled + ".zip";
+        src = std::string(priv) + "/bundled_" + bundled + ".zip";
+        AAsset* a = app->activity->assetManager
+                        ? AAssetManager_open(app->activity->assetManager, asset.c_str(), AASSET_MODE_STREAMING)
+                        : nullptr;
+        if (!a) {
+            LOGW(kTag, "gpu_driver: built-in %s missing from the app: using the system driver", bundled);
+            return;
+        }
+        const off64_t size = AAsset_getLength64(a);
+        struct stat st {};
+        if (stat(src.c_str(), &st) != 0 || off64_t(st.st_size) != size) {
+            bool ok = false;
+            if (FILE* w = fopen((src + ".tmp").c_str(), "wb")) {
+                char buf[65536];
+                int n;
+                off64_t total = 0;
+                while ((n = AAsset_read(a, buf, sizeof(buf))) > 0 && fwrite(buf, 1, size_t(n), w) == size_t(n)) total += n;
+                ok = fclose(w) == 0 && total == size;
+            }
+            ok = ok && rename((src + ".tmp").c_str(), src.c_str()) == 0;
+            if (!ok) {
+                AAsset_close(a);
+                unlink((src + ".tmp").c_str());
+                LOGW(kTag, "gpu_driver: could not copy the built-in %s out of the app: using the system driver", bundled);
+                return;
+            }
+        }
+        AAsset_close(a);
+        LOGI(kTag, "gpu_driver: built-in %s (%lld bytes)", bundled, (long long)size);
+    }
+    if (!FileExists(src)) {
+        LOGW(kTag, "gpu_driver: %s not found: using the system driver", src.c_str());
         return;
     }
     const std::string dir = std::string(priv) + "/gpu_driver/";
@@ -1106,7 +1229,8 @@ jboolean JNICALL MenuApply(JNIEnv* env, jclass, jstring jkey, jstring jvalue) {
     if (key == "fps") {
         if (dsr::FrameRateAdjustable()) {
             c.dynamic_fps = value == "auto";
-            c.target_fps = c.dynamic_fps ? 60 : std::clamp(atoi(value.c_str()), 15, 60);
+            c.unlocked_fps = value == "unlocked";
+            c.target_fps = c.dynamic_fps || c.unlocked_fps ? 60 : std::clamp(atoi(value.c_str()), 15, 60);
             now = true;
         }
     } else if (key == "face_buttons") {
@@ -1180,6 +1304,12 @@ jbyteArray JNICALL CheatCheck(JNIEnv* env, jclass, jbyteArray text) {
 jboolean JNICALL CheatDelete(JNIEnv*, jclass, jint i) {
     return i >= 0 && dsr::cheats::Remove(size_t(i)) ? JNI_TRUE : JNI_FALSE;
 }
+// "" while the cheats have not started; "-" once started with nothing to report; else the cheats turned off.
+jbyteArray JNICALL CheatWarning(JNIEnv* env, jclass) {
+    if (!dsr::cheats::Started()) return Bytes(env, std::string());
+    const std::string w = dsr::cheats::TakeWarning();
+    return Bytes(env, w.empty() ? std::string("-") : w);
+}
 jbyteArray JNICALL CheatText(JNIEnv* env, jclass, jint i) {
     return Bytes(env, i >= 0 ? dsr::cheats::Text(size_t(i)) : std::string());
 }
@@ -1203,6 +1333,13 @@ void MenuWatcher(android_app* app) {
     bool held = false, fired = false;
     for (;;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        if (g_menu_request.exchange(false) && !g_menu_open) {
+            env->CallStaticVoidMethod(g_menu_cls, show, app->activity->clazz);
+            if (env->ExceptionCheck()) {
+                env->ExceptionDescribe();
+                env->ExceptionClear();
+            }
+        }
         const bool now_held = ((g_pad_buttons.load() | g_touch_buttons.load()) & both) == both;
         if (!now_held) {
             held = fired = false;
@@ -1254,6 +1391,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeCheatCheck"), const_cast<char*>("([B)[B"), reinterpret_cast<void*>(&CheatCheck)},
         {const_cast<char*>("nativeCheatDelete"), const_cast<char*>("(I)Z"), reinterpret_cast<void*>(&CheatDelete)},
         {const_cast<char*>("nativeCheatText"), const_cast<char*>("(I)[B"), reinterpret_cast<void*>(&CheatText)},
+        {const_cast<char*>("nativeCheatWarning"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&CheatWarning)},
     };
     if (env->RegisterNatives(cls, methods, int(std::size(methods))) != JNI_OK || env->ExceptionCheck()) {
         env->ExceptionClear();
@@ -1362,6 +1500,7 @@ struct StartState {
     bool reported_missing = false;
 };
 StartState g_start;
+bool g_start_retry = false;  // StartGame wants another try on the next poll timeout (folder not writable yet)
 
 void StartGame(android_app* app) {
     if (g_game_started) return;
@@ -1380,6 +1519,22 @@ void StartGame(android_app* app) {
         st.old_dir = app->activity->externalDataPath ? app->activity->externalDataPath : "";
         st.base = kSharedDir;
         if (access == 1) MakeDirs(st.base);
+        // Access granted but the folder not writable yet (shared storage still starting up right after the device
+        // booted): retried for a few seconds before falling back to the private folder (which has no settings or
+        // saves of the player's).
+        static std::chrono::steady_clock::time_point first_try{};
+        if (access == 1 && !CanWriteIn(st.base)) {
+            const auto now = std::chrono::steady_clock::now();
+            if (first_try.time_since_epoch().count() == 0) {
+                first_try = now;
+                LOGW(kTag, "%s not writable yet (%s): retrying", kSharedDir, strerror(errno));
+            }
+            if (now - first_try < std::chrono::seconds(8)) {
+                st.prepared = false;
+                g_start_retry = true;
+                return;
+            }
+        }
         if (access != 1 || !CanWriteIn(st.base)) {
             LOGW(kTag, "no access to %s (%s): using the app's private folder %s instead", kSharedDir,
                  access == 1 ? strerror(errno) : "storage access refused", st.old_dir.c_str());
@@ -1399,10 +1554,13 @@ void StartGame(android_app* app) {
         mkdir(cfg.save_dir.c_str(), 0775);
         mkdir(cfg.cache_dir.c_str(), 0775);
         mkdir(cfg.cheats_dir.c_str(), 0775);
+        cfg.display_hz = CallActivityStaticInt(app, "displayMaxHz", 60);
         LoadSettings(st.base + "/settings.txt", &cfg);
+        ApplyLogMode(app, cfg, st.base);
         if (app->window) {
             const int ww = ANativeWindow_getWidth(app->window), wh = ANativeWindow_getHeight(app->window);
             if (ww > 0 && wh > 0) cfg.screen_aspect = float(std::max(ww, wh)) / float(std::min(ww, wh));
+            if (ww > 0 && wh > 0) cfg.screen_height = std::min(ww, wh);
             LOGI(kTag, "screen %dx%d, aspect_ratio %s", ww, wh, cfg.aspect_ratio.c_str());
         }
         PrepareGpuDriver(app, st.base, &cfg);
@@ -1528,9 +1686,66 @@ uint64_t KeyToButton(int32_t key) {
     }
 }
 
+// A swipe in from the left edge opens the settings menu: the way back into it on a phone with the touch controls
+// turned off and no controller (TouchControls.java catches the same gesture while they are on). A finger that
+// comes down within 24 dp of the left edge and moves right by a sixth of the width, mostly sideways.
+struct EdgeSwipe {
+    int32_t pointer = -1;
+    float x0 = 0, y0 = 0;
+};
+EdgeSwipe g_edge;
+
+void TrackEdgeSwipe(android_app* app, AInputEvent* ev) {
+    const int32_t action = AMotionEvent_getAction(ev);
+    const int32_t masked = action & AMOTION_EVENT_ACTION_MASK;
+    const size_t index = size_t((action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+    const float density = app->config ? std::max(1.0f, AConfiguration_getDensity(app->config) / 160.0f) : 2.0f;
+    const float width = app->window ? float(ANativeWindow_getWidth(app->window)) : 0.0f;
+    if (masked == AMOTION_EVENT_ACTION_DOWN || masked == AMOTION_EVENT_ACTION_POINTER_DOWN) {
+        const float x = AMotionEvent_getX(ev, index);
+        if (g_edge.pointer < 0 && x <= 24.0f * density) {
+            g_edge.pointer = AMotionEvent_getPointerId(ev, index);
+            g_edge.x0 = x;
+            g_edge.y0 = AMotionEvent_getY(ev, index);
+        }
+        return;
+    }
+    if (g_edge.pointer < 0) return;
+    if (masked == AMOTION_EVENT_ACTION_MOVE) {
+        for (size_t i = 0; i < AMotionEvent_getPointerCount(ev); i++) {
+            if (AMotionEvent_getPointerId(ev, i) != g_edge.pointer) continue;
+            const float dx = AMotionEvent_getX(ev, i) - g_edge.x0, dy = std::fabs(AMotionEvent_getY(ev, i) - g_edge.y0);
+            if (dy > 0.5f * std::max(dx, 1.0f) && dy > 24.0f * density) {
+                g_edge.pointer = -1;  // mostly up or down: not the gesture
+            } else if (width > 0 && dx >= width / 6) {
+                g_edge.pointer = -1;
+                LOGI(kTag, "swipe from the left edge: opening the settings menu");
+                g_menu_request = true;
+            }
+        }
+        return;
+    }
+    if (masked == AMOTION_EVENT_ACTION_UP || masked == AMOTION_EVENT_ACTION_CANCEL ||
+        (masked == AMOTION_EVENT_ACTION_POINTER_UP && AMotionEvent_getPointerId(ev, index) == g_edge.pointer))
+        g_edge.pointer = -1;
+}
+
 int32_t OnInput(android_app* app, AInputEvent* ev) {
     using namespace dsr::input;
     const int32_t type = AInputEvent_getType(ev);
+    if (type == AINPUT_EVENT_TYPE_MOTION && (AInputEvent_getSource(ev) & AINPUT_SOURCE_TOUCHSCREEN) == AINPUT_SOURCE_TOUCHSCREEN) {
+        if (g_menu_cls) TrackEdgeSwipe(app, ev);
+        return 0;
+    }
+    // Back (button, or the system's back gesture, itself a swipe in from an edge on gesture navigation) opens the
+    // settings menu once the game runs, instead of closing the app.
+    if (type == AINPUT_EVENT_TYPE_KEY && AKeyEvent_getKeyCode(ev) == AKEYCODE_BACK && g_menu_cls) {
+        if (AKeyEvent_getAction(ev) == AKEY_EVENT_ACTION_UP) {
+            LOGI(kTag, "Back: opening the settings menu");
+            g_menu_request = true;
+        }
+        return 1;
+    }
     if (type == AINPUT_EVENT_TYPE_KEY) {
         const int32_t src = AInputEvent_getSource(ev);
         if (g_touch_visible && KeyToButton(AKeyEvent_getKeyCode(ev)) &&
@@ -1655,7 +1870,10 @@ void android_main(android_app* app) {
             if (source) source->process(app, source);
             if (app->destroyRequested) break;
         }
-        if (r == ALOOPER_POLL_TIMEOUT && !g_game_started && app->window && GameFolderState(app) == 2) StartGame(app);
+        if (r == ALOOPER_POLL_TIMEOUT && !g_game_started && app->window && (GameFolderState(app) == 2 || g_start_retry)) {
+            g_start_retry = false;
+            StartGame(app);
+        }
     }
     if (g_glue_env) app->activity->vm->DetachCurrentThread();  // attached for the touch controls
     LOGI(kTag, "activity destroyed (android_main returning)");

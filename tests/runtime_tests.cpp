@@ -1,10 +1,14 @@
 // Self-contained tests for the loader and HLE runtime (no game files needed).
 // Portable tests run everywhere; ABI tests (x18 handling, thunks, setjmp) run only on arm64.
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <string>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -21,8 +25,10 @@
 #include "loader/sha256.h"
 
 static int g_failures = 0;
+#include "hle/nvn/astc_encode.h"
 #include "hle/nvn/etc_encode.h"
 #include "hle/nvn/parallel.h"
+#include "hle/nvn/tex_disk_cache.h"
 #include "runtime/cheat_vm.h"
 
 #define CHECK(cond)                                                              \
@@ -365,6 +371,32 @@ static void TestNvnCommands() {
         CHECK(SamplerById(5, spool_a).wrap[0] == 5 && SamplerById(5, spool_b).wrap[0] == 7);
     }
 
+    // An upload list (staging buffer -> texture) recorded at load time is still there to be called after
+    // many more recordings (the engine's CPU-writable textures: the player's face).
+    {
+        uint8_t cb4[256], cb5[256];
+        CopyRegion region{0, 0, 0, 16, 16, 1};
+        Nvn<void (*)(void*)>("nvnCommandBufferBeginRecording")(cb4);
+        Nvn<void (*)(void*, uint64_t, const void*, const void*, const CopyRegion*, int)>(
+            "nvnCommandBufferCopyBufferToTexture")(cb4, reinterpret_cast<uint64_t>(storage) + 0x300000, color, nullptr,
+                                                   &region, 0);
+        const uint64_t upload = Nvn<uint64_t (*)(void*)>("nvnCommandBufferEndRecording")(cb4);
+        for (int i = 0; i < 3000; i++) {
+            Nvn<void (*)(void*)>("nvnCommandBufferBeginRecording")(cb5);
+            Nvn<void (*)(void*)>("nvnCommandBufferDrawArrays")(cb5);
+            Nvn<uint64_t (*)(void*)>("nvnCommandBufferEndRecording")(cb5);
+        }
+        Nvn<void (*)(void*)>("nvnCommandBufferBeginRecording")(cb5);
+        Nvn<void (*)(void*, int, const uint64_t*)>("nvnCommandBufferCallCommands")(cb5, 1, &upload);
+        const uint64_t frame = Nvn<uint64_t (*)(void*)>("nvnCommandBufferEndRecording")(cb5);
+        be.executed.clear();
+        Nvn<void (*)(void*, int, const uint64_t*)>("nvnQueueSubmitCommands")(nullptr, 1, &frame);
+        int copies = 0;
+        if (be.executed.size() == 1)
+            ForEachCmd(be.executed[0], [&](const Cmd& c) { copies += c.type == CmdType::CopyBufferToTexture; });
+        CHECK(copies == 1);
+    }
+
     SetBackendForTesting(nullptr);
 }
 
@@ -560,6 +592,127 @@ static void TestAbi() {
 
 // BC -> ETC2 re-encoding (GPUs without BC): blocks decode back close to the source (spec decoder), cut-out alpha is
 // kept exactly in the punch-through format (no individual mode there), and the work pool runs every task once.
+// ASTC encoder tests from pull request #47 (fernanfez00).
+static void TestAstcEncode() {
+    using namespace dsr::hle::nvn;
+    CHECK(IsAstcEncodable(65) && IsAstcEncodable(72) && !IsAstcEncodable(73) && !IsAstcEncodable(77));
+    CHECK(AstcLevelBytes(37, 29, 1) == size_t(10) * 8 * 16 && AstcLevelBytes(1, 1, 1) == 16);
+    const int W = 37, H = 29;  // edges not on block boundaries
+    uint32_t seed = 11;
+    auto rnd = [&] { return (seed = seed * 1103515245u + 12345u) >> 16; };
+    // A BC1-like picture: every block has two colours (565-expanded) and texels at 0, 1/3, 2/3, 1 between them.
+    std::vector<uint8_t> pal(size_t(W) * H * 4);
+    for (int by = 0; by < (H + 3) / 4; by++)
+        for (int bx = 0; bx < (W + 3) / 4; bx++) {
+            int c0[3], c1[3];
+            for (int c = 0; c < 3; c++) {
+                const int a = int(rnd() & 31), b = int(rnd() & 31);
+                c0[c] = a << 3 | a >> 2;
+                c1[c] = b << 3 | b >> 2;
+            }
+            for (int y = 0; y < 4; y++)
+                for (int x = 0; x < 4; x++) {
+                    const int px = bx * 4 + x, py = by * 4 + y, i = int(rnd() & 3);
+                    if (px >= W || py >= H) continue;
+                    uint8_t* p = &pal[(size_t(py) * W + px) * 4];
+                    for (int c = 0; c < 3; c++)
+                        p[c] = uint8_t(i == 0 ? c0[c] : i == 3 ? c1[c] : i == 1 ? (2 * c0[c] + c1[c]) / 3 : (c0[c] + 2 * c1[c]) / 3);
+                    p[3] = 255;
+                }
+        }
+    // A smooth picture (as most art is) with a cut-out: texels of alpha 0 (black, as BC1 decodes them) in a pattern.
+    std::vector<uint8_t> cut(size_t(W) * H * 4);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            uint8_t* p = &cut[(size_t(y) * W + x) * 4];
+            const bool hole = (x / 3 + y / 5) % 3 == 0;
+            p[0] = hole ? 0 : uint8_t(x * 6 + rnd() % 9);
+            p[1] = hole ? 0 : uint8_t(y * 8 + rnd() % 9);
+            p[2] = hole ? 0 : uint8_t(((x ^ y) & 8) ? 220 : 30);
+            p[3] = hole ? 0 : 255;
+        }
+    for (int mode = 0; mode < 2; mode++) {
+        const std::vector<uint8_t>& img = mode ? cut : pal;
+        const int bxn = (W + 3) / 4, byn = (H + 3) / 4;
+        std::vector<uint8_t> out(AstcLevelBytes(W, H, 1));
+        EncodeAstc4x4(out.data(), img.data(), W, H, 1);
+        double se = 0;
+        long n = 0;
+        int alpha_wrong = 0;
+        bool understood = true;
+        for (int by = 0; by < byn; by++)
+            for (int bx = 0; bx < bxn; bx++) {
+                uint8_t d[16][4];
+                understood = understood && DecodeAstc4x4Block(&out[(size_t(by) * bxn + bx) * 16], d);
+                for (int y = 0; y < 4; y++)
+                    for (int x = 0; x < 4; x++) {
+                        const int sx = bx * 4 + x, sy = by * 4 + y;
+                        if (sx >= W || sy >= H) continue;
+                        const uint8_t* p = &img[(size_t(sy) * W + sx) * 4];
+                        const uint8_t* q = d[y * 4 + x];
+                        if ((p[3] >= 128) != (q[3] >= 128)) alpha_wrong++;
+                        if (p[3] >= 128)
+                            for (int c = 0; c < 3; c++) {
+                                const double e = double(q[c]) - p[c];
+                                se += e * e;
+                                n++;
+                            }
+                    }
+            }
+        CHECK(understood);
+        CHECK(alpha_wrong == 0);
+        CHECK(n > 0 && se / n < (mode ? 40.0 * 40.0 / 4 : 4.0 * 4.0));  // palettes: PSNR ~36 dB; noisy cut-out picture: ~28 dB
+    }
+}
+
+// ASTC 6x6 / 8x8 and BC5 as luminance + alpha (settings astc_block, bc5_astc): every block is one this file's decoder
+// understands, sizes are as many bytes as 16 per block, and the pictures come back close to the source.
+static void TestAstcBlockSizes() {
+    using namespace dsr::hle::nvn;
+    CHECK(AstcBlockDim(6) == 6 && AstcBlockDim(8) == 8 && AstcBlockDim(5) == 4 && AstcBlockDim(0) == 4);
+    CHECK(AstcLevelBytes(37, 29, 1, 6) == size_t(7) * 5 * 16 && AstcLevelBytes(37, 29, 1, 8) == size_t(5) * 4 * 16);
+    CHECK(IsAstcLaEncodable(75) && !IsAstcLaEncodable(76) && !IsAstcLaEncodable(73));
+    const int W = 61, H = 45;
+    std::vector<uint8_t> rgba(size_t(W) * H * 4), rg(size_t(W) * H * 2);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            uint8_t* p = &rgba[(size_t(y) * W + x) * 4];
+            p[0] = uint8_t(x * 4);
+            p[1] = uint8_t(y * 5);
+            p[2] = uint8_t(100 + ((x + y) & 7));
+            p[3] = 255;
+            rg[(size_t(y) * W + x) * 2] = uint8_t(128 + 100 * std::sin(x * 0.2) * std::cos(y * 0.15));
+            rg[(size_t(y) * W + x) * 2 + 1] = uint8_t(128 + 100 * std::cos(x * 0.1 + y * 0.12));
+        }
+    for (int bw : {4, 6, 8}) {
+        const int bxn = (W + bw - 1) / bw, byn = (H + bw - 1) / bw;
+        for (int la = 0; la < 2; la++) {
+            std::vector<uint8_t> out(AstcLevelBytes(W, H, 1, bw));
+            if (la) EncodeAstcLA(out.data(), rg.data(), W, H, 1, bw);
+            else EncodeAstc(out.data(), rgba.data(), W, H, 1, bw);
+            double se = 0, n = 0;
+            bool understood = true;
+            for (int by = 0; by < byn; by++)
+                for (int bx = 0; bx < bxn; bx++) {
+                    uint8_t d[64][4];
+                    understood = understood && DecodeAstcBlock(&out[(size_t(by) * bxn + bx) * 16], bw, d);
+                    for (int y = 0; y < bw; y++)
+                        for (int x = 0; x < bw; x++) {
+                            const int sx = bx * bw + x, sy = by * bw + y;
+                            if (sx >= W || sy >= H) continue;
+                            for (int c = 0; c < (la ? 2 : 3); c++) {
+                                const double e = double(d[y * bw + x][la ? (c ? 3 : 0) : c]) - (la ? rg[(size_t(sy) * W + sx) * 2 + c] : rgba[(size_t(sy) * W + sx) * 4 + c]);
+                                se += e * e;
+                                n++;
+                            }
+                        }
+                }
+            CHECK(understood);
+            CHECK(n > 0 && se / n < 20.0 * 20.0);  // smooth pictures: well above 22 dB even in 8x8 blocks
+        }
+    }
+}
+
 static void TestEtcEncode() {
     using namespace dsr::hle::nvn;
     const int W = 37, H = 29;  // edges not on block boundaries
@@ -574,15 +727,15 @@ static void TestEtcEncode() {
             p[2] = uint8_t(((x ^ y) & 8) ? 220 : 30);
             p[3] = ((x / 3 + y / 5) % 3 == 0) ? 0 : 255;
         }
-    for (int mode = 0; mode < 3; mode++) {
-        const bool punch = mode == 1, rgba = mode == 2;
+    for (int mode = 0; mode < 6; mode++) {  // 3..5: the quick (preview) encode
+        const bool punch = mode % 3 == 1, rgba = mode % 3 == 2, quick = mode >= 3;
         const int bpb = rgba ? 16 : 8, bxn = (W + 3) / 4, byn = (H + 3) / 4;
         std::vector<uint8_t> out(size_t(bxn) * byn * bpb);
         CHECK(out.size() == (rgba ? EtcRgba8LevelBytes(W, H, 1) : EtcLevelBytes(W, H, 1)));
         if (rgba)
-            EncodeEtc2Rgba8(out.data(), img.data(), W, H, 1);
+            EncodeEtc2Rgba8(out.data(), img.data(), W, H, 1, quick);
         else
-            EncodeEtc2Rgb(out.data(), img.data(), W, H, 1, punch);
+            EncodeEtc2Rgb(out.data(), img.data(), W, H, 1, punch, quick);
         double se = 0;
         long n = 0;
         int alpha_wrong = 0;
@@ -609,7 +762,8 @@ static void TestEtcEncode() {
                     }
             }
         CHECK(alpha_wrong == 0);
-        CHECK(n > 0 && se / n < 40.0 * 40.0 / 4);  // PSNR above ~28 dB on this noisy, hard-edged picture
+        // PSNR above ~28 dB on this noisy, hard-edged picture (quick: ~24 dB)
+        CHECK(n > 0 && se / n < (quick ? 64.0 * 64.0 / 4 : 40.0 * 40.0 / 4));
     }
     std::vector<int> hits(1000);
     WorkPool::Get().Run(hits.size(), [&](size_t i) { hits[i]++; });
@@ -648,6 +802,141 @@ public:
     }
 };
 }  // namespace
+
+static void TestTexDiskCache() {
+    using dsr::hle::nvn::TexDiskCache;
+    char tmpl[] = "/tmp/dsr_tex_cache_XXXXXX";
+    const char* dir = mkdtemp(tmpl);
+    CHECK(dir != nullptr);
+    if (!dir) return;
+    const std::string d = dir;
+    std::mt19937 rng(1234);
+    struct Level { uint64_t key, tag; std::vector<uint8_t> data; };
+    std::vector<Level> levels;
+    for (int i = 0; i < 200; i++) {
+        Level l;
+        l.key = (uint64_t(rng()) << 32 | rng()) | 1;
+        l.tag = uint64_t(rng()) << 32 | rng();
+        l.data.resize(8 + rng() % 5000);
+        for (auto& b : l.data) b = uint8_t(rng());
+        levels.push_back(std::move(l));
+    }
+    {   // store, read back
+        TexDiskCache c;
+        c.Open(d, 64u << 20);
+        CHECK(c.Enabled());
+        for (auto& l : levels) c.Store(l.key, l.tag, l.data.data(), l.data.size());
+        c.Flush();
+        bool all = true;
+        for (auto& l : levels) {
+            std::vector<uint8_t> out(l.data.size());
+            all = all && c.Lookup(l.key, l.tag, out.data(), out.size()) && out == l.data;
+        }
+        CHECK(all);
+        std::vector<uint8_t> out(levels[0].data.size());
+        CHECK(!c.Lookup(levels[0].key, levels[0].tag ^ 1, out.data(), out.size()));      // other source blocks
+        CHECK(!c.Lookup(levels[0].key, levels[0].tag, out.data(), out.size() - 1));      // other size
+        CHECK(!c.Lookup(0x1234567, levels[0].tag, out.data(), out.size()));              // unknown key
+        CHECK(c.GetStats().entries == levels.size());
+    }
+    {   // a new run (new instance) finds everything again
+        TexDiskCache c;
+        c.Open(d, 64u << 20);
+        bool all = true;
+        for (auto& l : levels) {
+            std::vector<uint8_t> out(l.data.size());
+            all = all && c.Lookup(l.key, l.tag, out.data(), out.size()) && out == l.data;
+        }
+        CHECK(all);
+        // storing the same level again does not grow the files
+        const uint64_t before = c.GetStats().data_bytes;
+        for (auto& l : levels) c.Store(l.key, l.tag, l.data.data(), l.data.size());
+        c.Flush();
+        CHECK(c.GetStats().data_bytes == before);
+    }
+    {   // a flipped byte in the data file is a miss, not a wrong texture
+        FILE* f = fopen((d + "/tex_cache.dat").c_str(), "r+b");
+        CHECK(f != nullptr);
+        if (f) {
+            fseek(f, 3, SEEK_SET);   // inside the first stored level
+            int b = fgetc(f);
+            fseek(f, 3, SEEK_SET);
+            fputc(b ^ 0xff, f);
+            fclose(f);
+        }
+        TexDiskCache c;
+        c.Open(d, 64u << 20);
+        std::vector<uint8_t> out(levels[0].data.size());
+        CHECK(!c.Lookup(levels[0].key, levels[0].tag, out.data(), out.size()));
+        CHECK(c.GetStats().corrupt == 1);
+        std::vector<uint8_t> out1(levels[1].data.size());
+        CHECK(c.Lookup(levels[1].key, levels[1].tag, out1.data(), out1.size()) && out1 == levels[1].data);
+    }
+    {   // a half-written index entry and a data file cut short: loads what is intact
+        FILE* f = fopen((d + "/tex_cache.idx").c_str(), "ab");
+        CHECK(f != nullptr);
+        if (f) { const char junk[17] = {1}; fwrite(junk, 1, sizeof(junk), f); fclose(f); }
+        CHECK(truncate((d + "/tex_cache.dat").c_str(), 4000) == 0);
+        TexDiskCache c;
+        c.Open(d, 64u << 20);
+        const auto s = c.GetStats();
+        CHECK(s.entries > 0 && s.entries < levels.size());
+        struct stat st {};
+        CHECK(stat((d + "/tex_cache.idx").c_str(), &st) == 0 && (st.st_size - 16) % 40 == 0);
+        bool intact = true;
+        for (auto& l : levels) {   // whatever the index still lists is correct
+            std::vector<uint8_t> out(l.data.size());
+            if (c.Lookup(l.key, l.tag, out.data(), out.size())) intact = intact && out == l.data;
+        }
+        CHECK(intact);
+    }
+    {   // another codec revision: the old contents are discarded
+        FILE* f = fopen((d + "/tex_cache.idx").c_str(), "r+b");
+        CHECK(f != nullptr);
+        if (f) { fseek(f, 8, SEEK_SET); uint32_t rev = TexDiskCache::kCodecRevision + 1; fwrite(&rev, 4, 1, f); fclose(f); }
+        TexDiskCache c;
+        c.Open(d, 64u << 20);
+        CHECK(c.GetStats().entries == 0 && c.GetStats().data_bytes == 0);
+    }
+    {   // size limit: levels beyond it are dropped, and what fit is still readable
+        TexDiskCache c;
+        c.Open(d, 20000);
+        for (auto& l : levels) c.Store(l.key, l.tag, l.data.data(), l.data.size());
+        c.Flush();
+        const auto s = c.GetStats();
+        CHECK(s.data_bytes <= 20000 && s.dropped > 0 && s.entries > 0);
+    }
+    {   // several threads storing and reading at once
+        TexDiskCache c;
+        c.Open(d + "/missing_dir", 1u << 20);   // cannot be opened: stays off, calls are harmless
+        CHECK(!c.Enabled());
+        CHECK(!c.Lookup(1, 2, nullptr, 0));
+        c.Store(1, 2, nullptr, 0);
+        TexDiskCache c2;
+        c2.Open(d, 64u << 20);
+        std::atomic<int> bad{0};
+        std::vector<std::thread> ts;
+        for (int t = 0; t < 4; t++)
+            ts.emplace_back([&, t] {
+                for (size_t i = size_t(t); i < levels.size(); i += 4) {
+                    auto& l = levels[i];
+                    c2.Store(l.key, l.tag, l.data.data(), l.data.size());
+                    std::vector<uint8_t> out(l.data.size());
+                    if (c2.Lookup(l.key, l.tag, out.data(), out.size()) && out != l.data) bad++;
+                }
+            });
+        for (auto& t : ts) t.join();
+        c2.Flush();
+        CHECK(bad == 0);
+        for (auto& l : levels) {
+            std::vector<uint8_t> out(l.data.size());
+            CHECK(c2.Lookup(l.key, l.tag, out.data(), out.size()) && out == l.data);
+        }
+    }
+    unlink((d + "/tex_cache.dat").c_str());
+    unlink((d + "/tex_cache.idx").c_str());
+    rmdir(d.c_str());
+}
 
 static void TestCheats() {
     using namespace dsr::cheats;
@@ -740,6 +1029,9 @@ int main() {
         {"shader_translator", TestShaderTranslator},
         {"block_linear", TestBlockLinear},
         {"etc_encode", TestEtcEncode},
+        {"astc_encode", TestAstcEncode},
+        {"astc_block_sizes", TestAstcBlockSizes},
+        {"tex_disk_cache", TestTexDiskCache},
         {"cheats", TestCheats},
 #if defined(__aarch64__)
         {"abi_arm64", TestAbi},

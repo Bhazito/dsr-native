@@ -77,6 +77,8 @@ public final class SettingsMenu {
     static native byte[] nativeCheatCheck(byte[] text);
     static native boolean nativeCheatDelete(int index);
     static native byte[] nativeCheatText(int index);
+    /** "" until the cheats start, "-" if nothing to report, else the cheats turned off after a crash. */
+    static native byte[] nativeCheatWarning();
 
     static final int REQ_DRIVER = 4101, REQ_FOLDER = 4102, REQ_CHEATS = 4103;
 
@@ -99,7 +101,84 @@ public final class SettingsMenu {
         TouchControls.setLayout(v.get("touch_layout"));
         TouchControls.sHudAdapt = "1".equals(v.get("hud_adapt"));
         TouchControls.sAspect = v.get("aspect_ratio") == null ? "16:9" : v.get("aspect_ratio");
+        TouchControls.prepareSkinsDir(settingsPath);
+        TouchControls.setSkin(activity, v.get("touch_skin"), settingsPath);
         if ("1".equals(v.get("fps_counter"))) FpsCounter.apply(activity, true);
+        if (!"0".equals(v.get("keep_alive"))) {  // on unless turned off
+            KeepAliveService.apply(activity, true);
+            KeepAliveService.askNotificationPermission(activity);
+        }
+        checkCheatWarning(activity, 0);
+    }
+
+    /**
+     * The game crashed last time soon after cheats started: they were turned off (runtime/cheats.cpp). Tells the
+     * player once, when the cheats have started (polled for up to a minute).
+     */
+    private static void checkCheatWarning(final Activity activity, final int attempt) {
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            if (activity.isFinishing()) return;
+            String w;
+            try {
+                w = str(nativeCheatWarning());
+            } catch (Throwable e) {
+                return;
+            }
+            if (w.isEmpty()) {
+                if (attempt < 30) checkCheatWarning(activity, attempt + 1);
+                return;
+            }
+            if (w.equals("-")) return;
+            if (sOpen != null || TouchControls.sEditing) {  // after the menu or editor closes
+                final String names = w;
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                        () -> showCheatWarning(activity, names), 3000);
+                return;
+            }
+            showCheatWarning(activity, w);
+        }, attempt == 0 ? 2500 : 2000);
+    }
+
+    private static void showCheatWarning(final Activity activity, final String names) {
+        if (activity.isFinishing()) return;
+        try {
+            AlertDialog d = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle(Strings.t("cheat_crash_t"))
+                    .setMessage(Strings.t("cheat_crash", names))
+                    .setPositiveButton(Strings.t("ok"), null)
+                    .create();
+            d.setOnDismissListener(x -> {
+                if (sOpen == null && !TouchControls.sEditing) nativeMenuOpen(false);
+            });
+            nativeMenuOpen(true);  // the game waits while it shows
+            GameActivity.showImmersive(d);
+        } catch (Exception e) {
+            android.util.Log.w("DSRNative", "cheats: could not show the crash warning", e);
+        }
+    }
+
+    /** The first time the game starts: how to open this menu. */
+    private static void showFirstLaunchTip(final Activity activity) {
+        final SharedPreferences prefs = activity.getSharedPreferences("dsrnative", Context.MODE_PRIVATE);
+        if (prefs.getBoolean("menu_tip_shown", false)) return;
+        activity.runOnUiThread(() -> new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            if (activity.isFinishing() || sOpen != null || TouchControls.sEditing) return;
+            try {
+                AlertDialog d = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle(Strings.t("tip_t"))
+                        .setMessage(Strings.t("tip") + " " + Strings.t("tip_swipe"))
+                        .setPositiveButton(Strings.t("ok"), null)
+                        .create();
+                d.setOnDismissListener(x -> {
+                    if (sOpen == null && !TouchControls.sEditing) nativeMenuOpen(false);
+                });
+                nativeMenuOpen(true);  // the game waits while the tip shows
+                GameActivity.showImmersive(d);
+                prefs.edit().putBoolean("menu_tip_shown", true).apply();
+            } catch (Exception e) {
+                android.util.Log.w("DSRNative", "settings menu: could not show the first-launch tip", e);
+            }
+        }, 1500));
     }
 
     /** Called by native code when - and + have been held for a second. */
@@ -408,9 +487,11 @@ public final class SettingsMenu {
 
     private void buildGraphicsTab() {
         section(Strings.t("sec_display"));
-        choice("fps", Strings.t("fps_t"), Strings.t("fps_auto_n") + " " + Strings.t("changes_now"),
-                new String[] {"15", "20", "30", "45", "60", "auto"},
-                new String[] {"15 fps", "20 fps", "30 fps", "45 fps", "60 fps", Strings.t("fps_auto")}, "60");
+        choice("fps", Strings.t("fps_t"), Strings.t("fps_auto_n") + " "
+                        + Strings.t("fps_unl_n", Math.max(60, Math.min(144, GameActivity.displayMaxHz()))) + " "
+                        + Strings.t("changes_now"),
+                new String[] {"15", "20", "30", "45", "60", "auto", "unlocked"},
+                new String[] {"15 fps", "20 fps", "30 fps", "45 fps", "60 fps", Strings.t("fps_auto"), Strings.t("fps_unl")}, "60");
         choice("present_mode", Strings.t("present_t"), Strings.t("changes_next"),
                 new String[] {"fifo", "mailbox"},
                 new String[] {Strings.t("present_vsync") + " " + Strings.t("default_mark"), Strings.t("present_mailbox")},
@@ -432,14 +513,44 @@ public final class SettingsMenu {
                 "0");
         toggle("skip_shadows", Strings.t("skipsh_t"), Strings.t("skipsh_n") + " " + Strings.t("changes_next"), "1", "0",
                 "0");
+        toggle("sharp_hud", Strings.t("sharp_t"), Strings.t("sharp_n") + " " + Strings.t("changes_next"), "1", "0", "0");
+        choice("fxaa", Strings.t("fxaa_t"), Strings.t("fxaa_n") + " " + Strings.t("changes_next"), new String[] {"0", "1", "2"},
+                new String[] {Strings.t("off"), Strings.t("fxaa_fast"), Strings.t("fxaa_quality")}, "0");
+        toggle("fsr", Strings.t("fsr_t"), Strings.t("fsr_n") + " " + Strings.t("changes_next"), "1", "0", "0");
+        choice("shadow_quality", Strings.t("shq_t"), Strings.t("shq_n") + " " + Strings.t("changes_next"),
+                new String[] {"0", "1", "2", "3"},
+                new String[] {Strings.t("shq_off"), Strings.t("shq_low"), Strings.t("shq_med"), Strings.t("shq_high")}, "3");
+        choice("anisotropy", Strings.t("aniso_t"), Strings.t("aniso_n") + " " + Strings.t("changes_next"),
+                new String[] {"-1", "0", "2", "4", "8", "16"},
+                new String[] {Strings.t("aniso_game"), Strings.t("off"), "2x", "4x", "8x", "16x"}, "-1");
+        toggle("lighter_post_fx", Strings.t("post_t"), Strings.t("post_n") + " " + Strings.t("changes_next"), "1", "0",
+                "0");
 
         section(Strings.t("sec_gpu"));
-        note(Strings.t("gpu_n"));
-        toggle("bc3_etc2", Strings.t("bc3_t"), Strings.t("bc3_n") + " " + Strings.t("changes_next"), "1", "0", "0");
+        choice("skip_hidden", Strings.t("hidden_t"), Strings.t("hidden_n") + " " + Strings.t("changes_next"),
+                new String[] {"0", "1", "2"},
+                new String[] {Strings.t("off"), Strings.t("hidden_gentle"), Strings.t("hidden_aggr")}, "0");
         toggle("texture_mip_skip", Strings.t("mip_t"), Strings.t("mip_n") + " " + Strings.t("changes_next"), "1", "0",
                 "0");
+        choice("geo_cache_mb", Strings.t("geo_t"), Strings.t("geo_n") + " " + Strings.t("changes_next"),
+                new String[] {"192", "128", "96", "64"}, new String[] {"192 MB", "128 MB", "96 MB", "64 MB"}, "192");
+        // Mali fixes: settings for GPUs such as Mali (no BC textures, tile-based), folded away by default.
+        final int maliFirst = mBody.getChildCount() + 1;  // after the group's header row
+        TextView maliHeader = subsection(Strings.t("sec_mali"));
+        note(Strings.t("gpu_n"));
+        toggle("bc3_etc2", Strings.t("bc3_t"), Strings.t("bc3_n") + " " + Strings.t("changes_next"), "1", "0", "0");
+        toggle("bc_astc", Strings.t("astc_t"), Strings.t("astc_n") + " " + Strings.t("changes_next"), "1", "0", "0");
+        choice("astc_block", Strings.t("astcb_t"), Strings.t("astcb_n") + " " + Strings.t("changes_next"),
+                new String[] {"4", "6", "8"}, new String[] {Strings.t("astcb_4"), Strings.t("astcb_6"), Strings.t("astcb_8")}, "4");
+        choice("tex_cache_mb", Strings.t("texc_t"), Strings.t("texc_n") + " " + Strings.t("changes_next"),
+                new String[] {"512", "1024", "256", "0"},
+                new String[] {"512 MB", "1024 MB", "256 MB", Strings.t("off")}, "512");
         toggle("mali_barriers", Strings.t("malib_t"), Strings.t("malib_n") + " " + Strings.t("changes_next"), "1", "0",
                 "0");
+        toggle("skip_prepass", Strings.t("prepass_t"), Strings.t("prepass_n") + " " + Strings.t("changes_next"), "1", "0", "0");
+        toggle("mali_tile_turbo", Strings.t("turbo_t"), Strings.t("turbo_n") + " " + Strings.t("changes_next"), "1",
+                "0", "0");
+        foldable(maliHeader, Strings.t("sec_mali"), maliFirst, mBody.getChildCount());
     }
 
     // ---- Advanced tab: the settings.txt options that had no switch here -----------------------------------------
@@ -455,8 +566,6 @@ public final class SettingsMenu {
                 new String[] {Strings.t("off"), "6 ms", "12 ms", "25 ms"}, "12");
         toggle("async_pipelines", Strings.t("async_t"), Strings.t("async_n") + nx, "1", "0", "1");
         toggle("record_thread", Strings.t("rec_t"), Strings.t("rec_n") + nx, "1", "0", "1");
-        choice("max_anisotropy", Strings.t("aniso_t"), Strings.t("aniso_n") + nx, new String[] {"0", "1", "2", "4"},
-                new String[] {Strings.t("aniso_game"), "1x", "2x", "4x"}, "0");
         choice("min_fps", Strings.t("minfps_t"), Strings.t("minfps_n") + nx, new String[] {"15", "20", "25", "30"},
                 new String[] {"15 fps", "20 fps", "25 fps", "30 fps"}, "20");
 
@@ -493,6 +602,14 @@ public final class SettingsMenu {
 
     // ---- Driver tab ---------------------------------------------------------------------------------------------
 
+    // Drivers that come with the app (assets/drivers/<name>.zip; the native side copies them out of the APK).
+    private static final String[] BUNDLED_DRIVERS = {"Turnip_Gen8_V39"};
+
+    private static boolean isBundledDriver(String d) {
+        for (String b : BUNDLED_DRIVERS) if (b.equals(d)) return true;
+        return false;
+    }
+
     private static String driverLabel(String d) {
         return d == null || d.isEmpty() || d.equals("system") ? Strings.t("system_driver") : d;
     }
@@ -506,6 +623,7 @@ public final class SettingsMenu {
         if (chosen == null || chosen.isEmpty()) chosen = "system";
         List<String> drivers = new ArrayList<>();
         drivers.add("system");
+        for (String b : BUNDLED_DRIVERS) drivers.add(b);
         File dir = new File(sDriversDir);
         File[] files = dir.listFiles();
         if (files != null) {
@@ -521,7 +639,8 @@ public final class SettingsMenu {
         for (final String d : drivers) {
             String label = d.equals("system") ? Strings.t("system_driver") + " " + Strings.t("default_mark") : d;
             if (d.equals(sRunningDriver)) label += "   • " + Strings.t("mark_in_use");
-            if (!d.equals("system") && !new File(dir, d).isFile()) label += "   • " + Strings.t("mark_missing");
+            if (!d.equals("system") && !isBundledDriver(d) && !new File(dir, d).isFile())
+                label += "   • " + Strings.t("mark_missing");
             final TextView row = chip(label, false);
             row.setSelected(d.equals(chosen));
             row.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
@@ -600,6 +719,9 @@ public final class SettingsMenu {
     private void buildSettingsTab() {
         section(Strings.t("sec_game"));
         toggle("skip_intro", Strings.t("skip_t"), Strings.t("skip_n"), "1", "0", "0");
+        toggle("keep_alive", Strings.t("keep_t"), Strings.t("keep_n") + " " + Strings.t("changes_now"), "1", "0", "1");
+        toggle("detailed_logs", Strings.t("logs_t"), Strings.t("logs_n") + " " + Strings.t("changes_next"), "1", "0",
+                "0");
 
         section(Strings.t("sec_controls"));
         toggle("face_buttons", Strings.t("swap_t"), Strings.t("swap_n") + " " + Strings.t("changes_now"),
@@ -748,10 +870,7 @@ public final class SettingsMenu {
                     return;
                 }
                 mValues.put("render_scale", v);
-                if (tell)
-                    popup(title, Strings.t("next_start", title));
-                else
-                    Toast.makeText(mA, Strings.t("changes_next"), Toast.LENGTH_SHORT).show();
+                toast(Strings.t("changes_next"));
             }
         });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -764,9 +883,21 @@ public final class SettingsMenu {
 
     private void buildTouchTab() {
         section(Strings.t("sec_touch"));
-        toggle("touch_controls", Strings.t("touch_t"), Strings.t("changes_now"), "1", "0", "1");
+        toggle("touch_controls", Strings.t("touch_t"), Strings.t("changes_now") + " " + Strings.t("tip_swipe"), "1",
+                "0", "1");
         choice("touch_style", Strings.t("tstyle_t"), Strings.t("tstyle_n"), new String[] {"mobile", "classic"},
                 new String[] {Strings.t("tstyle_mobile"), Strings.t("tstyle_classic")}, "mobile");
+        List<String> folders = TouchControls.folderSkins(sSettingsPath);
+        String[] skinValues = new String[3 + folders.size()], skinLabels = new String[3 + folders.size()];
+        skinValues[0] = TouchControls.SKIN_VECTOR;
+        skinLabels[0] = Strings.t("skin_souls");
+        skinValues[1] = TouchControls.SKIN_DEFAULT;
+        skinLabels[1] = Strings.t("skin_ds");
+        skinValues[2] = TouchControls.SKIN_CLASSIC;
+        skinLabels[2] = Strings.t("skin_classic");
+        for (int i = 0; i < folders.size(); i++) skinValues[3 + i] = skinLabels[3 + i] = folders.get(i);
+        choice("touch_skin", Strings.t("skin_t"), Strings.t("skin_n"), skinValues, skinLabels,
+                TouchControls.SKIN_VECTOR);
         toggle("hud_adapt", Strings.t("hud_t"), Strings.t("hud_n") + " " + Strings.t("changes_next"), "1", "0", "0");
         choice("touch_opacity", Strings.t("opacity_t"), null, new String[] {"0.3", "0.5", "0.7", "1.0"},
                 new String[] {"30%", "50%", "70%", "100%"}, "0.7");
@@ -794,7 +925,7 @@ public final class SettingsMenu {
             }
             mValues.put("touch_layout", "");
             TouchControls.setLayout("");
-            Toast.makeText(mA, Strings.t("layout_reset_done"), Toast.LENGTH_SHORT).show();
+            toast(Strings.t("layout_reset_done"));
         });
         LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -868,7 +999,7 @@ public final class SettingsMenu {
                         return;
                     }
                     storePresets(mA, presets);
-                    Toast.makeText(mA, Strings.t("preset_saved", n), Toast.LENGTH_SHORT).show();
+                    toast(Strings.t("preset_saved", n));
                     if (mTab == TAB_TOUCH) showTab(TAB_TOUCH);
                 })
                 .setNegativeButton(Strings.t("cancel"), null)
@@ -886,14 +1017,14 @@ public final class SettingsMenu {
                     }
                     mValues.put("touch_layout", layout);
                     TouchControls.setLayout(layout);
-                    Toast.makeText(mA, Strings.t("preset_loaded", name), Toast.LENGTH_SHORT).show();
+                    toast(Strings.t("preset_loaded", name));
                     if (mTab == TAB_TOUCH) showTab(TAB_TOUCH);
                 })
                 .setNeutralButton(Strings.t("preset_delete"), (dlg, w) -> {
                     JSONObject presets = loadPresets(mA);
                     presets.remove(name);
                     storePresets(mA, presets);
-                    Toast.makeText(mA, Strings.t("preset_deleted", name), Toast.LENGTH_SHORT).show();
+                    toast(Strings.t("preset_deleted", name));
                     if (mTab == TAB_TOUCH) showTab(TAB_TOUCH);
                 })
                 .setNegativeButton(Strings.t("cancel"), null)
@@ -1068,7 +1199,7 @@ public final class SettingsMenu {
                     } catch (Throwable e) {
                         ok = false;
                     }
-                    if (ok) Toast.makeText(mA, Strings.t("preset_deleted", name), Toast.LENGTH_SHORT).show();
+                    if (ok) toast(Strings.t("preset_deleted", name));
                     else popup(Strings.t("tab_cheats"), Strings.t("cheat_del_failed"));
                     if (mTab == TAB_CHEATS) showTab(TAB_CHEATS);
                 })
@@ -1175,7 +1306,7 @@ public final class SettingsMenu {
         if (bad > 0)
             popup(Strings.t("tab_cheats"), Strings.t("cheats_added_bad", added, bad));
         else
-            Toast.makeText(mA, Strings.t("cheats_added", added), Toast.LENGTH_SHORT).show();
+            toast(Strings.t("cheats_added", added));
     }
 
     // ---- Language tab -------------------------------------------------------------------------------------------
@@ -1209,7 +1340,7 @@ public final class SettingsMenu {
                         }
                     }
                 });
-                popup(Strings.t("tab_language"), Strings.t("lang_changed"));
+                toast(Strings.t("lang_changed"));
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1362,17 +1493,35 @@ public final class SettingsMenu {
      * texture_mip_skip and turns it on; off: puts the remembered values back.
      */
     private void performanceScale(boolean on) {
-        if (on && gpuLacksBc()) {
-            String mip = mValues.containsKey("texture_mip_skip") ? mValues.get("texture_mip_skip") : "0";
-            writeSetting("texture_mip_skip_before_perf", mip);
-            mValues.put("texture_mip_skip_before_perf", mip);
-            if (writeSetting("texture_mip_skip", "1")) mValues.put("texture_mip_skip", "1");
-        } else if (!on) {
-            String before = mValues.get("texture_mip_skip_before_perf");
-            if (before != null && !before.isEmpty()) {  // performance mode had turned it on: restored
-                if (writeSetting("texture_mip_skip", before)) mValues.put("texture_mip_skip", before);
-                writeSetting("texture_mip_skip_before_perf", "");
-                mValues.put("texture_mip_skip_before_perf", "");
+        // On GPUs without BC support (the weaker ones: Mali), performance mode also turns on texture mip skip and
+        // lighter post-processing; turning it off puts back what they were.
+        for (String key : new String[] {"texture_mip_skip", "lighter_post_fx"}) {
+            if (on && gpuLacksBc()) {
+                String was = mValues.containsKey(key) ? mValues.get(key) : "0";
+                writeSetting(key + "_before_perf", was);
+                mValues.put(key + "_before_perf", was);
+                if (writeSetting(key, "1")) mValues.put(key, "1");
+            } else if (!on) {
+                String before = mValues.get(key + "_before_perf");
+                if (before != null && !before.isEmpty()) {  // performance mode had turned it on: restored
+                    if (writeSetting(key, before)) mValues.put(key, before);
+                    writeSetting(key + "_before_perf", "");
+                    mValues.put(key + "_before_perf", "");
+                }
+            }
+        }
+        // Performance mode also shrinks the geometry cache to 64 MB (less RAM for 4 GB phones); off puts back what it was.
+        if (on) {
+            String was = mValues.containsKey("geo_cache_mb") ? mValues.get("geo_cache_mb") : "192";
+            writeSetting("geo_cache_mb_before_perf", was);
+            mValues.put("geo_cache_mb_before_perf", was);
+            if (writeSetting("geo_cache_mb", "64")) mValues.put("geo_cache_mb", "64");
+        } else {
+            String before = mValues.get("geo_cache_mb_before_perf");
+            if (before != null && !before.isEmpty()) {
+                if (writeSetting("geo_cache_mb", before)) mValues.put("geo_cache_mb", before);
+                writeSetting("geo_cache_mb_before_perf", "");
+                mValues.put("geo_cache_mb_before_perf", "");
             }
         }
         String cur = mValues.containsKey("render_scale") ? mValues.get("render_scale") : "1.00";
@@ -1406,6 +1555,14 @@ public final class SettingsMenu {
         if (key.equals("fps_counter")) {
             FpsCounter.apply(mA, "1".equals(value));
             now = true;
+        } else if (key.equals("keep_alive")) {
+            boolean on = "1".equals(value);
+            KeepAliveService.apply(mA, on);
+            if (on) KeepAliveService.askNotificationPermission(mA);
+            now = true;
+        } else if (key.equals("touch_skin")) {
+            TouchControls.setSkin(mA, value, sSettingsPath);
+            now = true;
         } else if (key.equals("touch_camera_recenter")) {
             TouchControls.sRecenter = !"0".equals(value);
             now = true;
@@ -1423,10 +1580,8 @@ public final class SettingsMenu {
             TouchControls.setAspect(value);
             updateScaleLabel(parse(mValues.get("render_scale"), 1.0f));
         }
-        if (now)
-            Toast.makeText(mA, Strings.t("applied", title), Toast.LENGTH_SHORT).show();
-        else
-            popup(title, Strings.t("next_start", title));
+        // Settings that apply at the next start say so in their note: a short toast, not a dialog to dismiss each time.
+        toast(now ? Strings.t("applied", title) : Strings.t("changes_next"));
     }
 
     private void cantSave() {
@@ -1446,6 +1601,41 @@ public final class SettingsMenu {
         t.setLetterSpacing(0.08f);
         t.setPadding(0, dp(mBody.getChildCount() == 0 ? 2 : 18), 0, dp(2));
         mBody.addView(t);
+    }
+
+    // A sub-heading row that folds the settings below it away (tap or A to open / close).
+    private static boolean sMaliOpen = false;  // remembered while the app runs
+
+    private TextView subsection(String title) {
+        TextView t = text("", 14, GOLD, true);
+        t.setPadding(dp(14), dp(12), dp(14), dp(12));
+        t.setFocusable(true);
+        t.setClickable(true);
+        StateListDrawable bg = new StateListDrawable();
+        bg.addState(new int[] {android.R.attr.state_focused}, rounded(0xFF3A3A3A, 10, 0xFFFFFFFF));
+        bg.addState(new int[] {android.R.attr.state_pressed}, rounded(0xFF3A3A3A, 10, 0));
+        bg.addState(new int[] {}, rounded(CARD, 10, 0));
+        t.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(12);
+        mBody.addView(t, lp);
+        return t;
+    }
+
+    // Views [first, end) of mBody are shown or hidden by `header`.
+    private void foldable(final TextView header, final String title, int first, int end) {
+        final List<View> kids = new ArrayList<>();
+        for (int i = first; i < end && i < mBody.getChildCount(); i++) kids.add(mBody.getChildAt(i));
+        final Runnable paint = () -> {
+            header.setText((sMaliOpen ? "\u25BE  " : "\u25B8  ") + title);
+            for (View k : kids) k.setVisibility(sMaliOpen ? View.VISIBLE : View.GONE);
+        };
+        paint.run();
+        header.setOnClickListener(v -> {
+            sMaliOpen = !sMaliOpen;
+            paint.run();
+        });
     }
 
     private void note(String s) {
@@ -1495,6 +1685,16 @@ public final class SettingsMenu {
             c.setLayoutParams(lp);
         }
         return c;
+    }
+
+    // One message at a time: a new one replaces the one on screen (Android queues toasts, so changing several settings
+    // in a row showed "Changes at the next start" again and again long after).
+    private Toast mToast;
+
+    private void toast(String text) {
+        if (mToast != null) mToast.cancel();
+        mToast = Toast.makeText(mA, text, Toast.LENGTH_SHORT);
+        mToast.show();
     }
 
     private void popup(String title, String message) {

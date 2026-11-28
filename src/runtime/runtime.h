@@ -25,6 +25,10 @@ struct RuntimeConfig {
     // follows the frame time, so the game keeps its speed (dynamic fps, after PR #13).
     bool dynamic_fps = false;
     int min_fps = 20;             // lowest rate fps = auto may use (15..30); also the longest game time step
+    // fps = unlocked (experimental): paced at the screen's highest refresh rate (display_hz, 60..144) instead of at
+    // most 60. The game's time step follows the frame time down to that period; above 60 its physics may misbehave.
+    bool unlocked_fps = false;
+    int display_hz = 60;          // the screen's highest refresh rate at its resolution (from the activity)
     bool async_pipelines = true;  // compile new GPU pipelines off the render thread (no hitch; the draw waits a frame)
     bool auto_capture = false;    // diagnostics: save a few frame captures automatically during play
     // diagnostics: when the GPU needs over 40 ms per frame, record a GPU capture (the log gets the GPU ms of every
@@ -42,6 +46,13 @@ struct RuntimeConfig {
     // Texture conversion (BC to ETC2 on the CPU, GPUs without BC) per frame, in ms: once a frame used this much,
     // the next textures wait for a later frame instead of freezing the game while a whole zone converts. 0 = off.
     int bc_budget_ms = 12;
+    // detailed_logs (settings menu "Detailed diagnostic files", off by default): on = also the logcat mirror, the
+    // shader dump, auto_capture, and every file kept; off = only the run log (Info level), and only the 10 newest
+    // starts' log files kept in Download/DSRNative/logs.
+    bool detailed_logs = false;
+    // mali_tile_turbo (experimental, Mali GPUs only): image layout transitions scoped to the stages and accesses their
+    // layouts name, instead of waiting for / blocking all GPU work (vk_backend.cpp, LayoutScope).
+    bool mali_tile_turbo = false;
     bool profile = true;          // diagnostics: sampling CPU profile of the busy threads, logged every 10 s
     float gamma = 1.0f;           // extra display gamma applied through the game's brightness ramp (> 1 lifts shadows)
     std::string present_mode = "fifo";  // swapchain present mode: fifo (vsync, default), mailbox, fifo_relaxed, immediate (FIFO if unsupported)
@@ -57,6 +68,25 @@ struct RuntimeConfig {
     std::string aspect_ratio = "16:9";
     float screen_aspect = 0;  // width / height of the screen (Android: the window), 0 = unknown
     bool hud_box = true;      // other aspect ratios: keep the HUD and menus in a centred 16:9 box
+    int screen_height = 0;    // the screen's shorter side in pixels (Android: the window), 0 = unknown
+    // sharp_hud: with a render scale, the HUD, menus and text drawn at the screen's resolution (up to
+    // 1080 lines) instead of the render size (vk_backend.cpp, SharpStart).
+    bool sharp_hud = false;
+    // Post-processing of the enlarged 3D picture (from pull request #47; turns the sharp-HUD image on by itself):
+    // fxaa 0 = off, 1 = FXAA 3.11 fast (for Mali), 2 = quality; fsr = FSR 1 upscaling (EASU + RCAS sharpening) instead
+    // of the bilinear enlargement.
+    int fxaa = 0;
+    bool fsr = false;
+    // shadow_quality: 0 = no shadows (the shadow map pass is not drawn, lookups say "lit"), 1 = 512, 2 = 1024,
+    // 3 = the game's 2048 (1024 with performance_mode).
+    int shadow_quality = 3;
+    // skip_prepass (experimental, for Mali): the game's depth-only world pass is left out and the colour pass writes
+    // the depth instead (vk_backend.cpp, PrepassStat).
+    bool skip_prepass = false;
+    // skip_hidden (experimental): world draws that covered no pixel in recent frames (occlusion queries) are left
+    // out, retested every few frames (vk_backend.cpp, OccDecide). 1 = gentle (nothing left out while the camera moves),
+    // 2 = aggressive.
+    int skip_hidden = 0;
     int render_width = 1280;  // the game's render size once aspect_ratio and render_scale are applied
     int render_height = 720;
     float render_scale = 1.0f;  // settings render_scale: 0.3 - 1.0 of the game's 720-line resolution
@@ -75,6 +105,15 @@ struct RuntimeConfig {
     // (4x smaller than RGBA8, but lossier: off by default).
     bool bc_etc2 = true;
     bool bc3_etc2 = false;
+    // tex_cache_mb (settings menu "Texture disk cache", from pull request #59): size limit (MB) of the on-disk
+    // cache of those conversions, ETC2 and ASTC (cache folder, tex_cache.dat/.idx): the next run reads converted
+    // textures back instead of encoding them again. 0 = off. Once full, new levels are not stored.
+    int tex_cache_mb = 512;
+    // bc_astc (experimental; encoder from pull request #47 by fernanfez00): on GPUs with ASTC (Mali) BC1 / BC3 textures
+    // are re-encoded as ASTC and BC5 normal maps as ASTC luminance + alpha, instead of ETC2 / decoded RGBA8.
+    // astc_block: 4, 6 or 8 (world textures; the HUD, text and small textures stay 4x4).
+    bool bc_astc = false;
+    int astc_block = 4;
     // Diagnostics. shadow_compare: how the shadow map lookups compare (0 = the game's function as Vulkan's;
     // 1 = operands swapped; 2 = always 1 (shadowed); 3 = always 0 (lit)).
     int shadow_compare = 0;
@@ -100,9 +139,32 @@ struct RuntimeConfig {
     // texture_mip_skip = 1: big BC textures (512x512 and up, with mip levels) are loaded without their most detailed
     // level: half the width and height, ~75% less data to convert, upload and sample; softer up close.
     int texture_mip_skip = 0;
+    // pass_load_skip = 0: render passes always load their targets (by default a pass learned to overwrite a target
+    // starts without loading it: vk_backend.cpp, PassCoverage).
+    bool pass_load_skip = true;
+    // staging_memory: the memory the CPU copies each frame's vertex / uniform data into for the GPU. auto = CPU-cached
+    // (and GPU-coherent) memory where the driver offers it on Adreno (Turnip's default staging memory is uncached:
+    // the render thread's copies cost more than with Qualcomm's driver), else the first host-visible memory;
+    // cached / uncached force it either way.
+    std::string staging_memory = "auto";
+    // recorder_copies = 1: a copy thread copies the draws' uniform and vertex data (vk_backend.cpp, CopyOut). Off by
+    // default: on the OnePlus 6T (4 fast cores, throttled) the extra busy thread cost the render thread more than
+    // it saved; the render thread copies.
+    bool recorder_copies = false;
+    // lighter_post_fx = 1: no ambient occlusion, depth of field, camera motion blur or light shafts (the engine's own
+    // switches; read at start-up). The menu turns it on with performance mode on GPUs without BC support.
+    bool lighter_post_fx = false;
     // skip_intro = 1: the company logos at the start are skipped (straight to the title movie).
     bool skip_intro = false;
+    // geo_cache_mb (settings menu "Geometry cache", from pull request #47): size of the geometry cache (vertex / index
+    // data kept on the GPU across frames), 32-512 MB. Smaller uses less RAM but fills sooner (emptied and refilled: a
+    // short stall). Performance mode sets 64.
+    int geo_cache_mb = 192;
     int max_anisotropy = 0;  // limit on the game's anisotropic texture filtering (0 = the game's own level)
+    // anisotropy (settings menu "Anisotropic filtering"): -1 = as the game asks, 0 = off, 2 / 4 / 8 / 16 = that level on
+    // every mipmapped, linearly filtered texture (capped at the GPU's limit). Sharper textures at grazing angles
+    // (floors, walls, roads) for some GPU time.
+    int anisotropy = -1;
     bool fast_cores = true;  // keep the game's frame-critical threads off the efficiency cores
     bool record_thread = true;  // record Vulkan commands on a second thread (draw preparation stays on the render thread)
     bool pin_render_thread = false;  // keep the render thread on the fastest CPU core(s) (slower on 8 Gen 2: off)
@@ -154,6 +216,11 @@ float HudSafeRight();
 void SetGpuHasBc(bool has);
 int GpuHasBc();
 bool FrameRateAdjustable();  // the frame rate patches are in: config.target_fps may change while the game runs
+// The rate a fixed cap paces at: target_fps (15..60), or with fps = unlocked the screen's refresh rate (60..144).
+inline int FixedFps(const RuntimeConfig& c) {
+    if (c.unlocked_fps) return c.display_hz < 60 ? 60 : (c.display_hz > 144 ? 144 : c.display_hz);
+    return c.target_fps < 15 ? 15 : (c.target_fps > 60 ? 60 : c.target_fps);
+}
 
 // Prints an import binding summary (implemented / unimplemented / data) to the log.
 void LogImportReport(bool list_unimplemented);
