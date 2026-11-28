@@ -8268,7 +8268,6 @@ private:
 
     // ---- shadow_quality 0 (from PR #47) ----------------------------------------------------------------------------
     int shadow_skip_logged_ = 0;
-    uint64_t shadow_draws_skipped_ = 0;
     // Depth images whose pass was left out as a shadow map: address and size, so a different image that later lands on
     // the same memory is not taken for one.
     std::unordered_set<uint64_t> shadow_maps_;
